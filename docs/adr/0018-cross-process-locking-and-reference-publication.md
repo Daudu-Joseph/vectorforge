@@ -1,6 +1,6 @@
 # 0018. Cross-process locking and mutable reference publication
 
-**Status:** Accepted for Issue #5 implementation. Issue #4 remains open until the cross-process release/death tests pass on supported CI runners.
+**Status:** Accepted; Issue #4 closed after cross-process release/death and replacement tests passed on Linux and Windows CI in PR #14.
 
 ## Context
 
@@ -49,15 +49,12 @@ This proposal is for supported local filesystems. NFS, SMB/CIFS, removable-media
 - **Readers also take the writer lock:** rejected for ordinary single-reference lookups. Immutable records plus atomic replacement provide snapshot reads without blocking readers. Multi-reference transactions are out of scope.
 - **Delete the old reference then rename:** rejected because a crash between operations creates a missing reference.
 
-## Validation required before Issue #5 is complete
+### Future performance investigations
 
-- Linux and Windows CI must exercise two independent processes racing to advance the same reference; exactly one matching expected-old update succeeds.
-- A child process must acquire the lock and terminate; a second process must then acquire it without stale-lock cleanup.
-- Fault injection before temp creation, during write, after file sync, before replacement, after replacement, and during the Unix directory barrier must classify whether old or new is visible and whether durability is confirmed.
-- Readers must repeatedly open/decode while writers replace the reference; every observed record must be valid and equal to one published head.
-- Stale expected-old values, missing commits, malformed/corrupt refs, duplicate branch creation, branch-name edge cases, and Windows open-handle replacement must have deterministic tests.
-- A successful process-crash test must be described only as process-crash evidence, never as a power-loss test.
+Measure global writer-lock hold duration under realistic ancestry sizes, and quantify the repeated target-closure validation performed during branch lookup, listing, creation, and advancement. Keep those as measurement topics; no cache, narrower validation, or lock-granularity change is justified without evidence.
+## Issue #5 validation evidence
 
+PR #14 CI run 50827858869 passed the complete default and no-default-feature test suites on Linux and Windows, the Rust 1.89 all-target check, formatting, and Clippy. The focused tests exercise competing process writers, process-death lock release, open-reader replacement, stale updates, malformed refs, and process interruption after temporary-file sync and after replacement. The implementation classifies a pre-replacement failure separately from a visible replacement with unconfirmed durability. These tests do not establish power-loss behavior.
 ## References
 
 - Rust `File` locking API and platform mapping: [std::fs::File](https://doc.rust-lang.org/std/fs/struct.File.html#method.lock).

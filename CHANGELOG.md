@@ -7,7 +7,7 @@ Notable changes are recorded here for each release and development milestone.
 ### Added
 
 - Root-package MSRV metadata and CI validation for Rust 1.89.
-- ADR 0018 records the proposed V2.2 OS-backed writer lock and branch-reference publication contract for maintainer review.
+- ADR 0018 records the accepted OS-backed writer lock and reference publication contract. Persistent CAS branch references were added in PR #14; Linux, Windows, and Rust 1.89 CI passed.
 
 ## Development milestones
 
@@ -17,10 +17,11 @@ Notable changes are recorded here for each release and development milestone.
 - Added independent golden vectors for manifest identity, parent relationships and order, metadata presence, timestamp boundaries, and record encoding.
 - Validated default and no-default feature builds, Clippy, formatting, unit, integration, and documentation tests on Linux and Windows in [PR #12](https://github.com/Daudu-Joseph/vectorforge/pull/12).
 
-### V2.2 - Branches and ancestry (planned)
+### V2.2 - Branches and ancestry (in progress)
 
-- Issue #4 evaluates cross-process writer locking and platform durability before mutable references are implemented.
-- Issues #5 and #6 cover compare-and-swap branch references, detached commit access, historical search, and ancestry queries after the locking decision is reviewed.
+- Issues #4 and #5 are closed. PR #14 added persistent named references to immutable CommitIds with store-wide OS locking, expected-old comparison, atomic replacement, and typed durability outcomes.
+- Issue #6 is in progress: commit-addressed dataset access, historical exact search, and deterministic ancestry discovery.
+- Future performance investigations: measure global writer-lock hold duration and repeated target-closure validation before considering any changes.
 
 ### CI
 

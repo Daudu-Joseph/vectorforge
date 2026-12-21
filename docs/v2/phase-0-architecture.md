@@ -316,8 +316,8 @@ The issue plan at [`github-plan.md`](github-plan.md) and the V2.2 sequence in th
 1. The metadata inclusion and encoding question is closed by ADR 0017 and the VFCM v1 specification.
 2. V2 manifests may omit embedding-space identifiers; omission means unknown. The canonical V2 manifest format remains deferred.
 3. Initial merge rejects multiple best common ancestors with a typed error; recursive-base synthesis is deferred.
-4. A cross-process writer lock remains required before mutable branch refs; V2.1 does not implement refs.
-5. What are the supported process-crash and power-loss guarantees on Windows and each supported Unix filesystem?
+4. Cross-process writer coordination is implemented for mutable refs by ADR 0018 and PR #14; power-loss boundaries and lock-hold performance remain documented limitations.
+5. Process-crash behavior is covered on Linux and Windows runners. Power-loss guarantees remain filesystem-specific; Windows parent-directory durability is unconfirmed.
 6. How are active search leases represented across processes, and how can GC distinguish a dead process from a paused one?
 7. Is V1 named-version retention permanently non-deletable, or may a later opt-in retention policy remove labels?
 8. Is a stable canonical content-slot ordering sufficient for TurboVec generation determinism, or does encoding/calibration depend on insertion history or platform execution?
@@ -326,6 +326,6 @@ The issue plan at [`github-plan.md`](github-plan.md) and the V2.2 sequence in th
 
 ## Phase 0 completion boundary
 
-Phase 0 decisions are closed for the V2.1 scope by the decision closure above and ADR 0017. PR #12 implemented V2.1 and merged into `development/v2` on 2026-12-21; issues #1-#3 and the V2.1 milestone are closed. CI passed on Linux and Windows for default and no-default feature configurations.
+Phase 0 decisions are closed for the V2.1 scope by the decision closure above and ADR 0017. PR #12 implemented V2.1 and merged into `development/v2` on 2026-12-21; issues #1-#3 and the V2.1 milestone are closed. CI passed on Linux and Windows for default and no-default feature configurations. PR #14 merged V2.2 persistent branch references at merge commit `6851bb92063cce84d57372617de13f465940ed07`; issues #4 and #5 are closed after Linux, Windows, and Rust 1.89 validation. Issue #6 is the active V2.2 scope.
 
-V2.2 proceeds in dependency order: Issue #4 records the accepted locking and durability decision and remains open until process-level evidence passes; Issue #5 implements persistent branch references against the V1 format in [`branch-reference-v1.md`](../specs/branch-reference-v1.md); Issue #6 adds detached access and ancestry behavior. This document does not claim that mutable references, rollback, merge, GC, or power-loss durability are implemented. The earlier proposed ticket table below is historical planning and is superseded by the public V2.2 issue sequence.
+V2.2 proceeds in dependency order: Issues #4 and #5 are closed. Issue #5 implemented persistent branch references against the V1 format in [`branch-reference-v1.md`](../specs/branch-reference-v1.md), using the accepted OS-backed coordination and publication contract in ADR 0018. Issue #6 covers detached commit access and ancestry behavior. Branch updates preserve immutable commits and do not add rollback mutation, merge, deletion, or GC. Windows parent-directory power-loss durability is not claimed. The earlier proposed ticket table below is historical planning and is superseded by the public V2.2 issue sequence.
