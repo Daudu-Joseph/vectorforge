@@ -481,43 +481,52 @@ impl<'a> CommitStore<'a> {
         &self,
         roots: &[CommitId],
     ) -> Result<HashMap<CommitId, Commit>, CommitError> {
-        let mut states = HashMap::<CommitId, u8>::new();
-        let mut commits = HashMap::new();
-        let mut stack = Vec::new();
-        for root in roots.iter().rev() {
-            stack.push((*root, false));
-        }
-        while let Some((id, exiting)) = stack.pop() {
-            if exiting {
-                states.insert(id, 2);
-                continue;
-            }
-            match states.get(&id).copied() {
-                Some(1) => return Err(CommitError::Cycle(id)),
-                Some(2) => continue,
-                _ => {}
-            }
-            let commit = self.get(id).map_err(|error| match error {
+        walk_ancestry(roots, |id| {
+            self.get(id).map_err(|error| match error {
                 CommitError::Storage(StorageError::Io(ref io))
                     if io.kind() == io::ErrorKind::NotFound =>
                 {
                     CommitError::MissingParent(id)
                 }
                 other => other,
-            })?;
-            states.insert(id, 1);
-            stack.push((id, true));
-            for parent in commit.parents().iter().rev() {
-                stack.push((*parent, false));
-            }
-            commits.insert(id, commit);
-        }
-        Ok(commits)
+            })
+        })
     }
 
     fn path(&self, id: CommitId) -> PathBuf {
         self.directory.join(format!("c-{id}.vfcm"))
     }
+}
+
+fn walk_ancestry(
+    roots: &[CommitId],
+    mut load: impl FnMut(CommitId) -> Result<Commit, CommitError>,
+) -> Result<HashMap<CommitId, Commit>, CommitError> {
+    let mut states = HashMap::<CommitId, u8>::new();
+    let mut commits = HashMap::new();
+    let mut stack = Vec::new();
+    for root in roots.iter().rev() {
+        stack.push((*root, false));
+    }
+    while let Some((id, exiting)) = stack.pop() {
+        if exiting {
+            states.insert(id, 2);
+            continue;
+        }
+        match states.get(&id).copied() {
+            Some(1) => return Err(CommitError::Cycle(id)),
+            Some(2) => continue,
+            _ => {}
+        }
+        let commit = load(id)?;
+        states.insert(id, 1);
+        stack.push((id, true));
+        for parent in commit.parents().iter().rev() {
+            stack.push((*parent, false));
+        }
+        commits.insert(id, commit);
+    }
+    Ok(commits)
 }
 
 /// Counts from a successful full closure validation.
@@ -685,6 +694,43 @@ mod tests {
         assert!(matches!(
             Commit::decode(&record, id),
             Err(CommitError::Format(CommitFormatError::Version { found: 2 }))
+        ));
+    }
+
+    #[test]
+    fn iterative_ancestry_walk_rejects_a_cycle() {
+        let first = CommitId::from_bytes([10; ID_LEN]);
+        let second = CommitId::from_bytes([11; ID_LEN]);
+        let records = HashMap::from([
+            (
+                first,
+                Commit::new(
+                    ManifestId::from_bytes([1; ID_LEN]),
+                    vec![second],
+                    None,
+                    None,
+                    None,
+                )
+                .expect("synthetic first"),
+            ),
+            (
+                second,
+                Commit::new(
+                    ManifestId::from_bytes([1; ID_LEN]),
+                    vec![first],
+                    None,
+                    None,
+                    None,
+                )
+                .expect("synthetic second"),
+            ),
+        ]);
+        assert!(matches!(
+            walk_ancestry(&[first], |id| records
+                .get(&id)
+                .cloned()
+                .ok_or(CommitError::MissingParent(id))),
+            Err(CommitError::Cycle(_))
         ));
     }
 
