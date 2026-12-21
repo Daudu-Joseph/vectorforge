@@ -35,6 +35,7 @@
 //! The approved behaviour is specified in
 //! `docs/specs/vectorforge-v0.1-draft.md`.
 
+mod commit;
 mod content;
 pub mod hnsw;
 mod manifest;
@@ -47,6 +48,10 @@ mod version;
 #[cfg(feature = "turbovec")]
 pub mod turbovec;
 
+pub use commit::{
+    Commit, CommitError, CommitFormatError, CommitId, CommitStore, CommitTimestamp, HistoryReport,
+    ManifestId,
+};
 pub use content::{ContentError, ContentId};
 pub use manifest::{IncompatibleManifests, LogicalRecord, Manifest, ManifestChanges, RecordChange};
 pub use storage::{FormatError, StorageError};

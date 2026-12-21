@@ -20,5 +20,6 @@ These 16 records preserve the decisions made as VectorForge grew from one exact 
 | [0014](0014-hnsw-construction.md) | Record HNSW construction decisions |
 | [0015](0015-hnsw-search.md) | Record HNSW query and recall decisions |
 | [0016](0016-internal-turbovec-engine.md) | Integrate pinned internal TurboVec behind an optional feature |
+| [0017](0017-commit-identity-and-persistence.md) | Define immutable V2 commit identity and persistence |
 
 The later policy and derived-index boundaries are described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`EXPERIMENT_INDEX.md`](../../EXPERIMENT_INDEX.md).

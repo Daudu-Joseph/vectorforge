@@ -39,6 +39,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::commit::ManifestId;
 use crate::manifest::Manifest;
 use crate::storage::{self, FormatError, StorageError};
 use crate::{Collection, Hit, ObjectStore};
@@ -84,6 +85,23 @@ impl VersionStore {
 
     pub fn objects_mut(&mut self) -> &mut ObjectStore {
         &mut self.objects
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn find_manifest_by_id(&self, id: ManifestId) -> Result<Manifest, StorageError> {
+        for name in self.list_versions()? {
+            let manifest = self.get_manifest(&name)?;
+            if manifest.id()? == id {
+                return Ok(manifest);
+            }
+        }
+        Err(StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "manifest identity is not published",
+        )))
     }
 
     /// Publish `manifest` under `name`.
