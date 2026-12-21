@@ -1,0 +1,14 @@
+[package]
+name = "vectorforge-native-compressed-phase4"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vectorforge = { path = "../..", features = ["turbovec"] }
+prototype = { package = "vectorforge-native-compressed-prototype", path = "../native-compressed-prototype" }
+turbovec = { git = "https://github.com/RyanCodrai/turbovec", rev = "c3b043b992290ff223b903046af7f6683768241c" }
+turbovec-vendored = { path = "../native-compressed-vendored" }
+
+[lints.rust]
+unsafe_code = "forbid"

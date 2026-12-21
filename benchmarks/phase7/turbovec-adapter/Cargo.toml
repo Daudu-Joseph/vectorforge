@@ -1,0 +1,11 @@
+[package]
+name = "vectorforge-phase7-turbovec-adapter"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+vectorforge = { path = "../../.." }
+turbovec = { git = "https://github.com/RyanCodrai/turbovec", rev = "c3b043b992290ff223b903046af7f6683768241c" }
+sha2 = { version = "=0.11.3", default-features = false }
+
+[workspace]

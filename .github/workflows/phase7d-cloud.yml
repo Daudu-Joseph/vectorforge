@@ -1,0 +1,71 @@
+name: Phase 7D focused cloud benchmark
+
+run-name: Phase 7D cloud benchmark (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/phase7d-cloud.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase7d-cloud-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  focused-quantized:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.head_commit.message == 'research: trigger phase 7D cloud benchmark'
+    name: Quantized SIMD and historical matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-phase7d/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "rust_verbose=$(rustc -Vv | tr '\n' ';')"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "memory=$(grep MemTotal /proc/meminfo)"
+            echo "simd_flags=$(lscpu | sed -n 's/^Flags:[[:space:]]*//p')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+          sha256sum Cargo.toml Cargo.lock benchmarks/advanced-search-phase7d/Cargo.toml benchmarks/advanced-search-phase7d/Cargo.lock > "$result_dir/source-sha256.txt"
+
+      - name: Compile release harness
+        run: cargo build --release --locked --manifest-path benchmarks/advanced-search-phase7d/Cargo.toml
+
+      - name: Run prioritized matrix with cutoff
+        shell: bash
+        run: bash benchmarks/advanced-search-phase7d/run_cloud.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase7d-cloud-results
+          path: ${{ runner.temp }}/vectorforge-phase7d/results
+          if-no-files-found: warn

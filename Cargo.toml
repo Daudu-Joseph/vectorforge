@@ -1,0 +1,22 @@
+[package]
+name = "vectorforge"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Experimental embedded vector database with exact search, versioned storage, and optional approximate search."
+authors = ["Joseph Daudu"]
+
+[features]
+default = ["turbovec"]
+turbovec = ["dep:turbovec"]
+
+[dependencies]
+sha2 = { version = "=0.11.3", default-features = false }
+turbovec = { path = "crates/turbovec", optional = true, features = ["research-shortlist"] }
+
+[[example]]
+name = "turbovec_quickstart"
+required-features = ["turbovec"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vectorforge_public_score)"] }

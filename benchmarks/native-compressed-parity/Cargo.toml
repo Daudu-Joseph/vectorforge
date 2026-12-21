@@ -1,0 +1,15 @@
+[package]
+name = "vectorforge-native-compressed-parity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+vectorforge = { path = "../..", features = ["turbovec"] }
+turbovec-external = { package = "turbovec", git = "https://github.com/RyanCodrai/turbovec", rev = "c3b043b992290ff223b903046af7f6683768241c" }
+turbovec-vendored = { package = "turbovec-vendored", path = "../native-compressed-vendored" }
+turbovec-internal = { package = "turbovec", path = "../../crates/turbovec" }
+

@@ -1,0 +1,440 @@
+name: Public-alpha final cloud validation
+
+run-name: Public-alpha final cloud validation (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/public-alpha-cloud.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-alpha-cloud-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  library:
+    if: github.event_name == 'workflow_dispatch'
+    name: Library fmt, clippy, test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-library/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run VectorForge library checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-library/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,library"
+            cargo fmt -p vectorforge -- --check
+            cargo clippy --all-targets --locked -- -D warnings
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py library cargo test --locked
+            cargo build --locked
+            echo "library=passed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-library-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-library/results
+          if-no-files-found: warn
+
+  oracle-avx512:
+    if: github.event_name == 'workflow_dispatch'
+    name: Collector oracle and AVX-512 regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-oracle/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run corrected release oracle
+        shell: bash
+        run: bash benchmarks/advanced-search-phase7g/run_public_alpha_oracle.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-oracle-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-oracle/results
+          if-no-files-found: warn
+
+  staged-recall:
+    if: github.event_name == 'workflow_dispatch'
+    name: Staged planes-search recall
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-staged/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Measure staged planes recall against exhaustive compressed scoring
+        shell: bash
+        run: bash benchmarks/advanced-search-phase7g/run_public_alpha_staged_recall.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-staged-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-staged/results
+          if-no-files-found: warn
+
+  scalar-fallback:
+    if: github.event_name == 'workflow_dispatch'
+    name: Scalar fallback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-scalar/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run scalar fallback comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-scalar/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,scalar-fallback"
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py scalar-fallback cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib scalar_fallback_matches_simd_topk -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib exact4_sum_matches_scalar_on_this_host -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib miri_ -- --nocapture
+            echo "scalar_fallback=passed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-scalar-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-scalar/results
+          if-no-files-found: warn
+
+  historical-persistence:
+    if: github.event_name == 'workflow_dispatch'
+    name: Historical integrity and persistence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-history/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run historical and persistence tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-history/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,historical-persistence"
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py historical-persistence bash -c 'cargo test --locked -p vectorforge --lib historical_index_reuses_content_slots_and_explicit_exact_fallback -- --nocapture && cargo test --locked -p vectorforge --lib historical_policies_keep_membership_and_prepared_disk_agreement -- --nocapture && cargo test --locked -p vectorforge --lib default_search_reranks_exact_bits_and_reopens_without_encoding -- --nocapture && cargo test --locked -p vectorforge --lib search_policies_keep_exact_baseline_and_existing_budgets -- --nocapture'
+            echo "historical_persistence=passed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-history-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-history/results
+          if-no-files-found: warn
+
+  arm-neon:
+    if: github.event_name == 'workflow_dispatch'
+    name: ARM NEON safety and scalar contracts
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-arm/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run ARM NEON and scalar contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-arm/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,arm-neon"
+            if [ "$(uname -m)" != "aarch64" ]; then
+              echo "arch_check name=arm_neon status=not_executed"
+              echo "complete"
+              exit 0
+            fi
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py arm-neon cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib exact4_sum -- --nocapture
+            echo "arm_neon=executed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-arm-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-arm/results
+          if-no-files-found: warn
+
+  miri-scalar:
+    if: github.event_name == 'workflow_dispatch'
+    name: Miri scalar safety contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure nightly Rust with Miri
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-miri/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc +nightly -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+          } > "$result_dir/environment.txt"
+
+      - name: Run Miri on scalar contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-miri/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,miri-scalar"
+            echo "miri_scope=scalar contracts only; SIMD instructions are unsupported"
+            if ! cargo +nightly miri --version; then
+              echo "miri=not_executed"
+              echo "complete"
+              exit 0
+            fi
+            cargo +nightly miri setup
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py miri-scalar cargo +nightly miri test --locked --manifest-path crates/turbovec/Cargo.toml --lib miri_ -- --nocapture
+            echo "miri=executed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-miri-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-miri/results
+          if-no-files-found: warn
+
+  address-sanitizer:
+    if: github.event_name == 'workflow_dispatch'
+    name: AddressSanitizer focused safety tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure nightly Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-asan/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc +nightly -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+          } > "$result_dir/environment.txt"
+
+      - name: Run AddressSanitizer on focused tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-asan/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,address-sanitizer"
+            export RUSTFLAGS="-Zsanitizer=address"
+            export RUSTDOCFLAGS="-Zsanitizer=address"
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py address-sanitizer cargo +nightly test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening --target x86_64-unknown-linux-gnu -- --nocapture
+            cargo +nightly test --locked -p vectorforge --lib search_policies_keep_exact_baseline_and_existing_budgets --target x86_64-unknown-linux-gnu -- --nocapture
+            echo "address_sanitizer=executed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-asan-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-asan/results
+          if-no-files-found: warn

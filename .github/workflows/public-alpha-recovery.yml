@@ -1,0 +1,348 @@
+name: Public-alpha validation recovery
+
+run-name: Public-alpha validation recovery (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/public-alpha-recovery.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-alpha-recovery-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scalar-fallback:
+    if: github.event_name == 'workflow_dispatch'
+    name: Scalar fallback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-scalar/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run scalar fallback and safety tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-scalar/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,scalar-fallback"
+            echo "lockfile=crates/turbovec/Cargo.lock"
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib scalar_fallback_matches_simd_topk -- --list
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py scalar-fallback cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib scalar_fallback_matches_simd_topk -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening -- --list
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib exact4_sum_matches_scalar_on_this_host -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib miri_ -- --list
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib miri_ -- --nocapture
+            echo "scalar_fallback=passed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-recovery-scalar-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-recovery-scalar/results
+          if-no-files-found: warn
+
+  arm-neon:
+    if: github.event_name == 'workflow_dispatch'
+    name: ARM NEON safety and scalar contracts
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-arm/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run ARM NEON and scalar contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-arm/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,arm-neon"
+            echo "lockfile=crates/turbovec/Cargo.lock"
+            if [ "$(uname -m)" != "aarch64" ]; then
+              echo "arch_check name=arm_neon status=not_executed"
+              echo "complete"
+              exit 0
+            fi
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening -- --list
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py arm-neon cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib exact4_sum -- --list
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --lib exact4_sum -- --nocapture
+            echo "arm_neon=executed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-recovery-arm-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-recovery-arm/results
+          if-no-files-found: warn
+
+  miri-scalar:
+    if: github.event_name == 'workflow_dispatch'
+    name: Miri scalar safety contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure nightly Rust with Miri
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-miri/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc +nightly -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run Miri on scalar contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-miri/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,miri-scalar"
+            echo "lockfile=crates/turbovec/Cargo.lock"
+            echo "miri_scope=scalar contracts only; SIMD instructions are unsupported"
+            cargo +nightly miri --version
+            cargo +nightly miri setup
+            cargo +nightly miri test --locked --manifest-path crates/turbovec/Cargo.toml --lib miri_ -- --list
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py miri-scalar cargo +nightly miri test --locked --manifest-path crates/turbovec/Cargo.toml --lib miri_ -- --nocapture
+            echo "miri=executed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-recovery-miri-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-recovery-miri/results
+          if-no-files-found: warn
+
+  address-sanitizer:
+    if: github.event_name == 'workflow_dispatch'
+    name: AddressSanitizer focused safety tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure nightly Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly
+          components: rust-src
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-asan/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc +nightly -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run AddressSanitizer on focused tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-asan/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,address-sanitizer"
+            echo "lockfile=crates/turbovec/Cargo.lock"
+            export RUSTFLAGS="-Zsanitizer=address"
+            export RUSTDOCFLAGS="-Zsanitizer=address"
+            export VECTORFORGE_REQUIRE_ASAN=1
+            echo "RUSTFLAGS=$RUSTFLAGS"
+            rustc +nightly -Zsanitizer=address --print cfg --target x86_64-unknown-linux-gnu | tee "$result_dir/asan-cfg.txt"
+            if ! grep -q 'sanitize="address"' "$result_dir/asan-cfg.txt"; then
+              echo "address_sanitizer=not_instrumented"
+              exit 1
+            fi
+            echo "address_sanitizer_cfg=sanitize=address"
+            cargo +nightly test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening --target x86_64-unknown-linux-gnu -- --list
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py address-sanitizer cargo +nightly test --locked --manifest-path crates/turbovec/Cargo.toml --lib safety_hardening --target x86_64-unknown-linux-gnu -- --nocapture
+            echo "address_sanitizer=executed"
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-recovery-asan-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-recovery-asan/results
+          if-no-files-found: warn
+
+  avx512-oracle:
+    if: github.event_name == 'workflow_dispatch'
+    name: Native AVX-512 collector oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-oracle/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run AVX-512 collector oracle or record not_executed
+        shell: bash
+        run: bash benchmarks/advanced-search-phase7g/run_public_alpha_avx512_oracle.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-recovery-oracle-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-recovery-oracle/results
+          if-no-files-found: warn
+
+  performance-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    name: Bounded before/after performance smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-recovery-smoke/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Time one release collector-oracle cell
+        shell: bash
+        run: bash benchmarks/advanced-search-phase7g/run_public_alpha_smoke.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-recovery-smoke-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-recovery-smoke/results
+          if-no-files-found: warn

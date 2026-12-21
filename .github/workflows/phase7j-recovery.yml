@@ -1,0 +1,140 @@
+name: Phase 7J targeted recovery
+
+run-name: Phase 7J targeted recovery (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      allow_dataset_download:
+        description: Download GloVe-100 only after separate dataset approval
+        type: boolean
+        default: false
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/phase7j-recovery.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase7j-recovery-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  oracle-regression:
+    if: github.event_name == 'workflow_dispatch'
+    name: Corrected collector oracle and AVX-512 regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-phase7j-oracle/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run corrected release oracle
+        shell: bash
+        run: bash benchmarks/advanced-search-phase7g/run_phase7j_oracle.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase7j-recovery-oracle-results
+          path: ${{ runner.temp }}/vectorforge-phase7j-oracle/results
+          if-no-files-found: warn
+
+  glove-benchmark:
+    if: github.event_name == 'workflow_dispatch'
+    name: GloVe-100 download and benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-phase7j-glove/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+
+      - name: Stop unless dataset download is authorized
+        shell: bash
+        env:
+          PHASE7J_ALLOW_DATASET_DOWNLOAD: ${{ inputs.allow_dataset_download && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-phase7j-glove/results"
+          mkdir -p "$result_dir"
+          if [ "$PHASE7J_ALLOW_DATASET_DOWNLOAD" != "1" ]; then
+            echo "download=not_authorized" | tee "$result_dir/measurements.log"
+            echo "stop,reason=dataset_download_not_authorized" | tee -a "$result_dir/measurements.log"
+            echo "skip=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure stable Rust
+        if: env.skip != 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Install HDF5 extractor dependencies
+        if: env.skip != 'true'
+        run: python3 -m pip install --disable-pip-version-check h5py numpy
+
+      - name: Run extractor fixture tests
+        if: env.skip != 'true'
+        working-directory: benchmarks/advanced-search-phase7g
+        run: python3 test_extract_glove100.py
+
+      - name: Compile release harness
+        if: env.skip != 'true'
+        run: cargo build --release --locked --manifest-path benchmarks/advanced-search-phase7g/Cargo.toml
+
+      - name: Download, validate, and benchmark GloVe-100
+        if: env.skip != 'true'
+        shell: bash
+        env:
+          PHASE7J_ALLOW_DATASET_DOWNLOAD: ${{ inputs.allow_dataset_download && '1' || '0' }}
+        run: bash benchmarks/advanced-search-phase7g/run_phase7j_glove.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase7j-recovery-glove-results
+          path: ${{ runner.temp }}/vectorforge-phase7j-glove/results
+          if-no-files-found: warn

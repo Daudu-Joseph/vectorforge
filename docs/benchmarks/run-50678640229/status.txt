@@ -1,0 +1,6 @@
+benchmark_smoke_exit=0
+benchmark_smoke=passed
+benchmark_smoke_rows=passed
+benchmark_full_exit=0
+benchmark_full=passed
+benchmark_rows=passed

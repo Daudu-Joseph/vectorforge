@@ -1,0 +1,62 @@
+name: Phase 7 exact search confirmation
+
+on:
+  push:
+    branches:
+      - bench/phase7-cloud-search-20261215
+    paths:
+      - .github/workflows/phase7-exact-confirmation.yml
+
+concurrency:
+  group: phase7-exact-confirmation
+  cancel-in-progress: false
+
+jobs:
+  exact-confirmation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Start deadline
+        shell: bash
+        run: echo "PHASE7_START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Reproduce and checksum Phase 4 fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          data="$RUNNER_TEMP/phase7/phase4-input"
+          mkdir -p "$data"
+          cargo run --release --locked --jobs 2 --example phase7_generate_phase4 -- "$data" | tee "$RUNNER_TEMP/phase7-input.log"
+      - name: Run three exact query trials
+        timeout-minutes: 75
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/phase7/target
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/phase7/results/exact"
+          data="$RUNNER_TEMP/phase7/phase4-input"
+          mkdir -p "$out"
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase7/exact.rss.txt" cargo run --release --locked --jobs 2 --example phase7_cloud_hnsw -- "$data" "$out" 0 1 | tee "$RUNNER_TEMP/phase7/exact.log"
+          elapsed=$(( $(date +%s) - PHASE7_START ))
+          if [ "$elapsed" -ge $((80 * 60)) ]; then
+            echo "80-minute internal deadline exceeded" >&2
+            exit 1
+          fi
+      - name: Upload exact confirmation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase7-exact-confirmation-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/phase7-input.log
+            ${{ runner.temp }}/phase7/exact.log
+            ${{ runner.temp }}/phase7/exact.rss.txt
+            ${{ runner.temp }}/phase7/results/exact/**
+          if-no-files-found: warn
+          retention-days: 14

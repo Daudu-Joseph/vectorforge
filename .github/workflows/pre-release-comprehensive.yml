@@ -1,0 +1,226 @@
+name: VectorForge benchmark-only validation
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/pre-release-comprehensive.yml'
+      - 'benchmarks/forgeprecision-compare/src/bin/pre_release.rs'
+      - 'benchmarks/advanced-search-phase7g/run_with_memory.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vectorforge-benchmark-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  production-benchmark:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/research/advanced-search-20261218'
+    name: Production benchmark smoke and full matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Enforce one run attempt
+        shell: bash
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Capture benchmark environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-final-benchmark"
+          mkdir -p "$out"
+          : > "$out/status.txt"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "ref=$GITHUB_REF"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo 'fixture_rows=50000 dim=768 queries=100 rounds=3'
+            echo 'data_seed=0x24_8b+rows+dim query_seed=0x51_9d+rows+dim'
+            echo 'policies=Fast-200,Standard-500,ForgePrecision-2000,ForgePrecision-3000,ForgeExact'
+            echo 'expected_data_rows=78'
+            echo 'cpu_feature_classification_is_not_runtime_kernel_observation=true'
+            uname -a
+            lscpu
+            rustc -Vv
+            cargo -V
+          } > "$out/environment.txt" 2>&1
+      - name: Build and run the compact benchmark smoke matrix
+        id: smoke
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/vectorforge-final-benchmark"
+          set +e
+          timeout --signal=TERM --kill-after=30s 8m cargo run --quiet --release --locked \
+            --manifest-path benchmarks/forgeprecision-compare/Cargo.toml --bin pre_release -- --smoke \
+            > "$out/smoke.raw" 2> "$out/smoke.stderr"
+          status=$?
+          set -e
+          echo "benchmark_smoke_exit=$status" | tee -a "$out/status.txt"
+          if [ "$status" -eq 0 ]; then
+            echo 'benchmark_smoke=passed' | tee -a "$out/status.txt"
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'benchmark_smoke=failed' | tee -a "$out/status.txt"
+            echo 'passed=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validate smoke CSV, matrix rows, and metrics
+        id: smoke-validation
+        if: steps.smoke.outputs.passed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/vectorforge-final-benchmark/smoke.raw" 1 28 <<'PY'
+          import csv, math, sys
+          path, rounds, expected_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          policies = {"Fast-200", "Standard-500", "ForgePrecision-2000", "ForgePrecision-3000", "ForgeExact"}
+          scenarios = {"spread", "clustered", "near", "history-disk", "history-prepared"}
+          with open(path, newline="", encoding="utf-8") as f:
+              reader = csv.DictReader(f)
+              required = {"scenario", "round", "policy", "queries", "recall_at_10", "p50_ms", "p95_ms", "p99_ms", "sequential_qps", "concurrent_qps", "concurrent_workers", "index_build_ms", "compressed_bytes", "canonical_bytes", "index_kind", "cpu_feature_classification", "cache_observation"}
+              assert required <= set(reader.fieldnames or []), f"missing columns: {required - set(reader.fieldnames or [])}"
+              rows = list(reader)
+          assert len(rows) == expected_count, f"expected {expected_count} rows, got {len(rows)}"
+          assert all(None not in row and all(value != "" for value in row.values()) for row in rows), "malformed or incomplete CSV row"
+          combinations = [(row["scenario"], int(row["round"]), row["policy"]) for row in rows if row["policy"] in policies]
+          expected = {(scenario, n, policy) for scenario in scenarios for n in range(1, rounds + 1) for policy in policies}
+          assert len(combinations) == len(expected) and set(combinations) == expected, f"policy matrix mismatch: missing={expected-set(combinations)}"
+          low = [row for row in rows if row["policy"] == "low-level-top10"]
+          assert len(low) == 3 and {row["scenario"] for row in low} == {"spread-cache", "clustered-cache", "near-cache"}
+          for row in rows:
+              if row["policy"] in policies:
+                  recall = float(row["recall_at_10"])
+                  assert math.isfinite(recall) and 0.0 <= recall <= 1.0
+                  for key in ("p50_ms", "p95_ms", "p99_ms", "sequential_qps", "concurrent_qps", "index_build_ms"):
+                      value = float(row[key]); assert math.isfinite(value) and value > 0, f"invalid {key}: {value}"
+                  assert int(row["concurrent_workers"]) >= 2
+                  assert int(row["compressed_bytes"]) > 0 and int(row["canonical_bytes"]) > 0
+                  assert row["cpu_feature_classification"]
+                  assert "first-call-ms=" in row["cache_observation"]
+          print(f"benchmark_smoke_rows={len(rows)} policy_rows={len(combinations)} low_level_rows={len(low)} rounds={rounds}")
+          PY
+          echo 'benchmark_smoke_rows=passed' | tee -a "$RUNNER_TEMP/vectorforge-final-benchmark/status.txt"
+          echo 'passed=true' >> "$GITHUB_OUTPUT"
+      - name: Run the full 50k production matrix
+        id: full-matrix
+        if: steps.smoke-validation.outputs.passed == 'true'
+        shell: bash
+        env:
+          FORGEPRECISION_ROWS: '50000'
+          FORGEPRECISION_DIM: '768'
+          FORGEPRECISION_QUERIES: '100'
+          FORGEPRECISION_ROUNDS: '3'
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/vectorforge-final-benchmark"
+          set +e
+          timeout --signal=TERM --kill-after=30s 44m python3 benchmarks/advanced-search-phase7g/run_with_memory.py \
+            pre-release-benchmark cargo run --quiet --release --locked \
+            --manifest-path benchmarks/forgeprecision-compare/Cargo.toml --bin pre_release \
+            > "$out/measurements.raw" 2> "$out/benchmark.stderr"
+          status=$?
+          set -e
+          echo "benchmark_full_exit=$status" | tee -a "$out/status.txt"
+          if [ "$status" -eq 0 ]; then
+            echo 'benchmark_full=passed' | tee -a "$out/status.txt"
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'benchmark_full=failed' | tee -a "$out/status.txt"
+            echo 'passed=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validate all 78 rows, memory, and measurement integrity
+        id: full-validation
+        if: steps.full-matrix.outputs.passed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/vectorforge-final-benchmark/measurements.raw" \
+            "$RUNNER_TEMP/vectorforge-final-benchmark/measurements.csv" \
+            "$RUNNER_TEMP/vectorforge-final-benchmark/memory.txt" 3 78 <<'PY'
+          import csv, math, re, sys
+          source, output, memory_output, rounds, expected_count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+          policies = {"Fast-200", "Standard-500", "ForgePrecision-2000", "ForgePrecision-3000", "ForgeExact"}
+          scenarios = {"spread", "clustered", "near", "history-disk", "history-prepared"}
+          with open(source, encoding="utf-8", newline="") as f:
+              lines = f.readlines()
+          memory_lines = [line for line in lines if line.startswith("memory job=")]
+          assert len(memory_lines) == 1, f"expected one memory record, got {len(memory_lines)}"
+          assert re.search(r"peak_rss_kb=[1-9][0-9]* exit=0\s*$", memory_lines[0]), f"invalid memory record: {memory_lines[0].strip()}"
+          with open(memory_output, "w", encoding="utf-8", newline="") as f:
+              f.writelines(memory_lines)
+          csv_text = "".join(line for line in lines if not line.startswith("memory job="))
+          reader = csv.DictReader(csv_text.splitlines(keepends=True))
+          fields = reader.fieldnames or []
+          required = {"scenario", "round", "policy", "queries", "recall_at_10", "p50_ms", "p95_ms", "p99_ms", "sequential_qps", "concurrent_qps", "concurrent_workers", "index_build_ms", "compressed_bytes", "canonical_bytes", "index_kind", "cpu_feature_classification", "cache_observation"}
+          assert required <= set(fields), f"missing columns: {required-set(fields)}"
+          rows = list(reader)
+          assert len(rows) == expected_count, f"expected {expected_count} data rows, got {len(rows)}"
+          assert all(None not in row and all(value != "" for value in row.values()) for row in rows), "malformed or incomplete CSV row"
+          combinations = [(row["scenario"], int(row["round"]), row["policy"]) for row in rows if row["policy"] in policies]
+          expected = {(scenario, round_no, policy) for scenario in scenarios for round_no in range(1, rounds + 1) for policy in policies}
+          assert len(combinations) == len(expected) and set(combinations) == expected, f"policy matrix mismatch: missing={expected-set(combinations)}"
+          low = [row for row in rows if row["policy"] == "low-level-top10"]
+          assert len(low) == 3 and {row["scenario"] for row in low} == {"spread-cache", "clustered-cache", "near-cache"}
+          for row in rows:
+              if row["policy"] in policies:
+                  recall = float(row["recall_at_10"])
+                  assert math.isfinite(recall) and 0.0 <= recall <= 1.0
+                  for key in ("p50_ms", "p95_ms", "p99_ms", "sequential_qps", "concurrent_qps", "index_build_ms"):
+                      value = float(row[key]); assert math.isfinite(value) and value > 0, f"invalid {key}: {value}"
+                  assert int(row["concurrent_workers"]) >= 2
+                  assert int(row["compressed_bytes"]) > 0 and int(row["canonical_bytes"]) > 0
+                  assert row["index_kind"] in {"prepared-index", "shared-index"}
+                  assert row["cpu_feature_classification"]
+                  assert "first-call-ms=" in row["cache_observation"]
+          with open(output, "w", encoding="utf-8", newline="") as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader(); writer.writerows(rows)
+          print(f"benchmark_matrix_rows={len(rows)} policy_rows={len(combinations)} low_level_rows={len(low)} rounds={rounds}")
+          PY
+          echo 'benchmark_rows=passed' | tee -a "$RUNNER_TEMP/vectorforge-final-benchmark/status.txt"
+      - name: Require smoke, benchmark, and 78-row integrity checks
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-final-benchmark"
+          grep -Fxq 'benchmark_smoke=passed' "$out/status.txt"
+          grep -Fxq 'benchmark_smoke_rows=passed' "$out/status.txt"
+          grep -Fxq 'benchmark_full=passed' "$out/status.txt"
+          grep -Fxq 'benchmark_rows=passed' "$out/status.txt"
+          cat "$out/status.txt"
+          {
+            echo '### Benchmark acceptance'
+            echo 'All five policies, three rounds, three production cohorts, and both historical paths were required; 78 data rows were validated.'
+            echo 'Peak process-tree RSS was recorded; CPU feature classification is capability-derived and is not a runtime kernel observation.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Write benchmark artifact checksums
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-final-benchmark"
+          if [ -d "$out" ]; then
+            find "$out" -type f ! -name artifact-checksums.sha256 -print0 \
+              | sort -z | xargs -0 -r sha256sum > "$out/artifact-checksums.sha256"
+          fi
+      - name: Upload complete benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: final-benchmark-${{ github.run_id }}
+          path: ${{ runner.temp }}/vectorforge-final-benchmark
+          if-no-files-found: warn
+          retention-days: 90

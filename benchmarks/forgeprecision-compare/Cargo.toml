@@ -1,0 +1,9 @@
+[package]
+name = "vectorforge-forgeprecision-compare"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vectorforge = { path = "../..", features = ["turbovec"] }
+turbovec = { path = "../../crates/turbovec", features = ["research-shortlist"] }

@@ -1,0 +1,118 @@
+name: Public-alpha resolution
+
+run-name: Public-alpha resolution (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/public-alpha-resolution.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-alpha-resolution-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  address-sanitizer:
+    if: github.event_name == 'workflow_dispatch'
+    name: Instrumented AddressSanitizer safety tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure pinned nightly with rust-src
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly-2026-12-18
+          components: rust-src
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-resolution-asan/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc +nightly-2026-12-18 -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run instrumented AddressSanitizer tests
+        shell: bash
+        env:
+          VECTORFORGE_NIGHTLY: nightly-2026-12-18
+        run: bash benchmarks/advanced-search-phase7g/run_public_alpha_asan.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-resolution-asan-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-resolution-asan/results
+          if-no-files-found: warn
+
+  forgeprecision-compare:
+    if: github.event_name == 'workflow_dispatch'
+    name: ForgePrecision staged vs compressed vs exact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-resolution-precision/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Compare ForgePrecision paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-resolution-precision/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,forgeprecision-compare"
+            echo "lockfile=crates/turbovec/Cargo.lock"
+            echo "note=do not treat an AVX2 runner as AVX-512 staged pruning validation"
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py forgeprecision-compare cargo run --release --manifest-path benchmarks/forgeprecision-compare/Cargo.toml
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-resolution-precision-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-resolution-precision/results
+          if-no-files-found: warn

@@ -1,0 +1,35 @@
+﻿# Rust build outputs at any depth
+target/
+
+# Python and test tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# This machine. The files stay on disk for local tools. They are not part of the public tree.
+/.vscode/
+/.cursor/
+/docs/local-machine.md
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+narration.env
+
+# Generated data and local scratch notes
+/datasets/
+/bench-output/
+/target-bench/
+*.mp3
+
+# OS and editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+.scratch/

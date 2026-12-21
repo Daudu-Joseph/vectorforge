@@ -1,0 +1,227 @@
+name: VectorForge staged planes first-divergence probe
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/planes-search-first-divergence.yml'
+      - 'crates/turbovec/src/layout_tests.rs'
+      - 'crates/turbovec/src/research_trace.rs'
+      - 'crates/turbovec/src/search.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vectorforge-planes-first-divergence-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  planes-first-divergence:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/research/advanced-search-20261218'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout research checkpoint
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          mkdir -p "$out"
+          : > "$out/status.txt"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "ref=$GITHUB_REF"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
+            uname -a
+            lscpu
+            rustc -Vv
+            cargo -V
+            rustc --print cfg
+            echo "RUSTFLAGS=${RUSTFLAGS:-<unset>}"
+            echo "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:-<unset>}"
+          } > "$out/environment.txt" 2>&1
+
+      - name: Validate exhaustive heap, buffered and adaptive collectors
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/vectorforge-planes-first-divergence-build/target
+          CARGO_TERM_COLOR: never
+          TURBOVEC_DIAGNOSTIC_RUN: '1'
+          RAYON_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          set +e
+          cargo test --release --locked --manifest-path crates/turbovec/Cargo.toml \
+            --all-features --lib layout_tests::research::compressed_topk_on_fifty_thousand_classic_or_forced_planes -- \
+            --exact --nocapture --test-threads=1 > "$out/exhaustive-collectors.log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo 'exhaustive_collectors=passed' | tee -a "$out/status.txt"
+          else
+            echo 'exhaustive_collectors=failed' | tee -a "$out/status.txt"
+          fi
+          grep -E '^test result:' "$out/exhaustive-collectors.log" || true
+
+      - name: Recheck the original k=7149 collector failure
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/vectorforge-planes-first-divergence-build/target
+          CARGO_TERM_COLOR: never
+          TURBOVEC_DIAGNOSTIC_RUN: '1'
+          RAYON_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          set +e
+          cargo test --release --locked --manifest-path crates/turbovec/Cargo.toml \
+            --all-features --lib collector_oracle_tests::candidate_budgets_through_eight_thousand_match_the_oracle -- \
+            --exact --nocapture --test-threads=1 > "$out/k7149-collector.log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo 'k7149_collector=passed' | tee -a "$out/status.txt"
+          else
+            echo 'k7149_collector=failed' | tee -a "$out/status.txt"
+          fi
+          grep -E '^test result:' "$out/k7149-collector.log" || true
+
+      - name: Compare every original k=7149 fixture score to its kernel contract
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/vectorforge-planes-first-divergence-build/target
+          CARGO_TERM_COLOR: never
+          RAYON_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          set +e
+          cargo test --release --locked --manifest-path crates/turbovec/Cargo.toml \
+            --all-features --lib search_diagnostic_tests::diagnostic_scores_16384_x_8_match_the_selected_kernel_contract -- \
+            --exact --nocapture --test-threads=1 > "$out/k7149-score-reference.log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo 'k7149_score_reference=passed' | tee -a "$out/status.txt"
+          else
+            echo 'k7149_score_reference=failed' | tee -a "$out/status.txt"
+          fi
+          grep -E '^diagnostic_scores |^test result:' "$out/k7149-score-reference.log" | cut -c 1-1000 || true
+
+      - name: Run staged planes diagnostic with one worker
+        id: one-worker
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/vectorforge-planes-first-divergence-build/target
+          CARGO_TERM_COLOR: never
+          TURBOVEC_DIAGNOSTIC_RUN: '1'
+          TURBOVEC_DIAGNOSTIC_TRACE: '1'
+          RAYON_NUM_THREADS: '1'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          set +e
+          cargo test --release --locked --manifest-path crates/turbovec/Cargo.toml \
+            --all-features --lib layout_tests::research::diagnostic_planes_first_divergence_50k_k10 -- \
+            --ignored --exact --nocapture --test-threads=1 > "$out/one-worker.log" 2>&1
+          status=$?
+          set -e
+          echo "one_worker_exit=$status" | tee -a "$out/status.txt"
+          if grep -q '^DIAGNOSTIC_PLANES_STATUS=unsupported ' "$out/one-worker.log"; then
+            echo 'supported=false' >> "$GITHUB_OUTPUT"
+            echo 'one_worker=not_executed' | tee -a "$out/status.txt"
+            echo 'probe_status=not_executed' | tee -a "$out/status.txt"
+            exit 0
+          fi
+          echo 'supported=true' >> "$GITHUB_OUTPUT"
+          if [ "$status" -eq 0 ] && grep -q '^DIAGNOSTIC_PLANES_META cache_layout=planes ' "$out/one-worker.log"; then
+            echo 'one_worker=passed' | tee -a "$out/status.txt"
+          else
+            echo 'one_worker=failed' | tee -a "$out/status.txt"
+          fi
+          grep -E '^DIAGNOSTIC_PLANES_(META|STAGE|QUALITY|CANONICAL_F64|F64_TOP1_REGRET)' "$out/one-worker.log" | cut -c 1-500 || true
+
+      - name: Run staged planes diagnostic with two workers
+        if: always()
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/vectorforge-planes-first-divergence-build/target
+          CARGO_TERM_COLOR: never
+          TURBOVEC_DIAGNOSTIC_RUN: '1'
+          TURBOVEC_DIAGNOSTIC_TRACE: '1'
+          RAYON_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          set +e
+          cargo test --release --locked --manifest-path crates/turbovec/Cargo.toml \
+            --all-features --lib layout_tests::research::diagnostic_planes_first_divergence_50k_k10 -- \
+            --ignored --exact --nocapture --test-threads=1 > "$out/two-workers.log" 2>&1
+          status=$?
+          set -e
+          echo "two_workers_exit=$status" | tee -a "$out/status.txt"
+          if grep -q '^DIAGNOSTIC_PLANES_STATUS=unsupported ' "$out/two-workers.log"; then
+            echo 'two_workers=not_executed' | tee -a "$out/status.txt"
+          elif [ "$status" -eq 0 ] && grep -q '^DIAGNOSTIC_PLANES_META cache_layout=planes ' "$out/two-workers.log"; then
+            echo 'two_workers=passed' | tee -a "$out/status.txt"
+          else
+            echo 'two_workers=failed' | tee -a "$out/status.txt"
+          fi
+          grep -E '^DIAGNOSTIC_PLANES_(META|STAGE|QUALITY|CANONICAL_F64|F64_TOP1_REGRET)' "$out/two-workers.log" | cut -c 1-500 || true
+
+      - name: Require every focused validation to pass
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          failed=0
+          for check in exhaustive_collectors k7149_collector k7149_score_reference one_worker two_workers; do
+            if grep -Fxq "$check=passed" "$out/status.txt"; then
+              echo "$check=passed"
+            elif grep -Fxq "$check=not_executed" "$out/status.txt"; then
+              echo "$check=not_executed"
+              failed=1
+            else
+              echo "$check=failed_or_missing"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+
+      - name: Write artifact checksums
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorforge-planes-first-divergence"
+          if [ -d "$out" ]; then
+            find "$out" -type f ! -name artifact-checksums.sha256 -print0 \
+              | sort -z \
+              | xargs -0 -r sha256sum > "$out/artifact-checksums.sha256"
+          fi
+
+      - name: Upload first-divergence evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: planes-first-divergence-${{ github.run_id }}
+          path: ${{ runner.temp }}/vectorforge-planes-first-divergence
+          if-no-files-found: warn
+          retention-days: 90

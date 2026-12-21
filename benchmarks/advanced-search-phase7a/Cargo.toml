@@ -1,0 +1,12 @@
+[package]
+name = "vectorforge-advanced-search-phase7a"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vectorforge = { path = "../..", features = ["turbovec"] }
+turbovec = { path = "../../crates/turbovec", features = ["research-trace"] }
+
+[lints.rust]
+unsafe_code = "forbid"

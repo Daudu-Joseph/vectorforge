@@ -1,0 +1,123 @@
+name: Public-alpha close
+
+run-name: Public-alpha close (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'research/advanced-search-20261218'
+    paths:
+      - '.github/workflows/public-alpha-close.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-alpha-close-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  address-sanitizer:
+    if: github.event_name == 'workflow_dispatch'
+    name: Instrumented AddressSanitizer and VNNI exact4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure pinned nightly with rust-src
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly-2026-12-18
+          components: rust-src
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-resolution-asan/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc +nightly-2026-12-18 -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run instrumented AddressSanitizer tests
+        shell: bash
+        env:
+          VECTORFORGE_NIGHTLY: nightly-2026-12-18
+        run: bash benchmarks/advanced-search-phase7g/run_public_alpha_asan.sh
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-close-asan-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-resolution-asan/results
+          if-no-files-found: warn
+
+  production-policy:
+    if: github.event_name == 'workflow_dispatch'
+    name: Production ForgePrecision policy tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-close-policy/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "arch=$(uname -m)"
+          } > "$result_dir/environment.txt"
+
+      - name: Run production policy and derived-cache tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-public-alpha-close-policy/results"
+          mkdir -p "$result_dir"
+          {
+            echo "begin,production-policy"
+            cargo test --locked --lib search_policies -- --list
+            python3 benchmarks/advanced-search-phase7g/run_with_memory.py production-policy cargo test --locked --lib search_policies -- --nocapture
+            cargo test --locked --lib historical_policies -- --list
+            cargo test --locked --lib historical_policies -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --features research-shortlist --lib compressed_topk_on_forced_planes -- --list
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --features research-shortlist --lib compressed_topk_on_forced_planes -- --nocapture
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --features research-shortlist --lib derived_classic_cache -- --list
+            cargo test --locked --manifest-path crates/turbovec/Cargo.toml --features research-shortlist --lib derived_classic_cache -- --nocapture
+            echo "complete"
+          } | tee "$result_dir/measurements.log"
+
+      - name: Upload compact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-alpha-close-policy-results
+          path: ${{ runner.temp }}/vectorforge-public-alpha-close-policy/results
+          if-no-files-found: warn

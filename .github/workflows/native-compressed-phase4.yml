@@ -1,0 +1,95 @@
+name: Native compressed search phase 4
+
+on:
+  push:
+    branches:
+      - 'research/native-compressed-20261217'
+    paths:
+      - '.github/workflows/native-compressed-phase4.yml'
+      - 'benchmarks/native-compressed-phase4/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-compressed-phase4-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  matched-profile:
+    if: "${{ startsWith(github.event.head_commit.message, 'research: trigger native compressed phase4 benchmark') }}"
+    name: Matched wrapper and native profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout experimental commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Capture runner metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          result_dir="$RUNNER_TEMP/vectorforge-native-compressed-phase4/results"
+          mkdir -p "$result_dir"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "runner=$RUNNER_NAME"
+            echo "rust=$(rustc -V)"
+            echo "rust_verbose=$(rustc -Vv | tr '\n' ';')"
+            echo "cpu=$(lscpu | tr '\n' ';')"
+            echo "memory=$(grep MemTotal /proc/meminfo)"
+            echo "simd_flags=$(lscpu | sed -n 's/^Flags:[[:space:]]*//p')"
+            echo "threads=$(nproc)"
+          } > "$result_dir/environment.txt"
+          sha256sum Cargo.toml Cargo.lock benchmarks/native-compressed-phase4/Cargo.toml > "$result_dir/source-sha256.txt"
+
+      - name: Compile release profiling binary
+        run: cargo build --release --locked --manifest-path benchmarks/native-compressed-phase4/Cargo.toml
+
+      - name: Run focused matrix until the 100-minute cutoff
+        shell: bash
+        run: |
+          set -u
+          result_dir="$RUNNER_TEMP/vectorforge-native-compressed-phase4/results"
+          binary=benchmarks/native-compressed-phase4/target/release/vectorforge-native-compressed-phase4
+          deadline=$(( $(date +%s) + 6000 ))
+          : > "$result_dir/measurements.csv"
+          for workload in spread clustered; do
+            for dimension in 128 768; do
+              for rows in 10000 50000; do
+                remaining=$(( deadline - $(date +%s) ))
+                if [ "$remaining" -le 0 ]; then
+                  echo "stop,reason=internal_deadline" >> "$result_dir/measurements.csv"
+                  break 3
+                fi
+                echo "begin,workload=$workload,rows=$rows,dimension=$dimension" >> "$result_dir/measurements.csv"
+                PHASE4_WORKLOAD="$workload" \
+                PHASE4_ROWS="$rows" \
+                PHASE4_DIM="$dimension" \
+                PHASE4_QUERIES=20 \
+                PHASE4_NATIVE_50K=1 \
+                  timeout --signal=TERM --kill-after=60s "${remaining}s" "$binary" \
+                  >> "$result_dir/measurements.csv" 2>> "$result_dir/benchmark.log"
+                status=$?
+                echo "end,workload=$workload,rows=$rows,dimension=$dimension,status=$status" >> "$result_dir/measurements.csv"
+              done
+            done
+          done
+
+      - name: Upload compact results and partial logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-compressed-phase4-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vectorforge-native-compressed-phase4/results/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 6

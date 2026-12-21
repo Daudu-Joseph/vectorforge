@@ -1,0 +1,125 @@
+name: Phase 7 cloud search comparison
+
+on:
+  push:
+    branches:
+      - bench/phase7-cloud-search-20261215
+    paths:
+      - .github/workflows/phase7-cloud-search.yml
+
+concurrency:
+  group: phase7-cloud-search
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Record internal deadline
+        shell: bash
+        run: |
+          echo "PHASE7_START=$(date +%s)" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/phase7"
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Record runner and toolchain
+        shell: bash
+        run: |
+          {
+            echo "recorded_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "run_id: $GITHUB_RUN_ID"
+            echo "sha: $GITHUB_SHA"
+            echo "branch: $GITHUB_REF_NAME"
+            echo "actions_allowance: owner-confirmed included allowance; API usage unverified"
+            echo "paid_spending: no billing or budget setting changes made"
+            uname -a
+            lscpu
+            grep -E 'MemTotal|MemAvailable' /proc/meminfo
+            cat /sys/fs/cgroup/memory.max 2>/dev/null || true
+            df -h "$RUNNER_TEMP"
+            rustc -Vv
+            cargo -V
+            python3 --version
+            python3 -m pip --version
+            g++ --version | head -n 1
+            echo "RUSTFLAGS=${RUSTFLAGS:-<unset>}"
+            echo "release_profile=opt-level-3, default rustc release profile"
+            echo "CARGO_BUILD_JOBS=2"
+            echo "threading: VectorForge/HNSW/exact serial; hnswlib batch threads 1 and 4; TurboVec RAYON_NUM_THREADS 1 and 4"
+            cargo tree --locked
+            cargo tree --manifest-path benchmarks/phase7/turbovec-adapter/Cargo.toml --locked
+            git status --short --branch
+          } | tee "$RUNNER_TEMP/phase7/environment.txt"
+      - name: Install pinned Python benchmark packages
+        run: python3 -m pip install --disable-pip-version-check "numpy==2.1.3" "hnswlib==0.8.0"
+      - name: Record benchmark dependency versions
+        shell: bash
+        run: |
+          {
+            python3 -c 'import numpy, hnswlib; print("numpy", numpy.__version__); print("hnswlib", getattr(hnswlib, "__version__", "0.8.0 pinned package"))'
+            python3 -m pip show hnswlib | sed -n '1,5p'
+            cargo tree --locked
+            cargo tree --manifest-path benchmarks/phase7/turbovec-adapter/Cargo.toml --locked
+          } | tee -a "$RUNNER_TEMP/phase7/environment.txt"
+      - name: Matched primary benchmarks
+        timeout-minutes: 75
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/phase7/target
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/phase7/results"
+          data="$RUNNER_TEMP/phase7/phase4-input"
+          mkdir -p "$out"
+          check_deadline() {
+            local now; now=$(date +%s)
+            if [ $((now - PHASE7_START)) -ge $((80 * 60)) ]; then
+              echo "stopping benchmark: 80-minute internal deadline reached; preserving time for upload" | tee -a "$RUNNER_TEMP/phase7/skipped.txt"
+              return 1
+            fi
+            return 0
+          }
+          check_optional_deadline() {
+            local now; now=$(date +%s)
+            if [ $((now - PHASE7_START)) -ge $((70 * 60)) ]; then
+              echo "skipping optional scalability work: 70-minute cutoff reached; preserving at least 10 minutes for upload" | tee -a "$RUNNER_TEMP/phase7/skipped.txt"
+              return 1
+            fi
+            return 0
+          }
+          /usr/bin/time -v -o "$out/phase4-reproduction.rss.txt" cargo run --release --locked --jobs 2 --example phase7_generate_phase4 -- "$data" 2>&1 | tee "$out/phase4-reproduction.log"
+          check_deadline
+          /usr/bin/time -v -o "$out/exact.rss.txt" cargo run --release --locked --jobs 2 --example phase7_cloud_hnsw -- "$data" "$out/exact" 0 1 2>&1 | tee "$out/exact.log"
+          check_deadline
+          /usr/bin/time -v -o "$out/hnsw-m16.rss.txt" cargo run --release --locked --jobs 2 --example phase7_cloud_hnsw -- "$data" "$out/m16" 16 0 2>&1 | tee "$out/hnsw-m16.log"
+          check_deadline
+          /usr/bin/time -v -o "$out/hnswlib-m16.rss.txt" python3 examples/phase7_cloud_hnswlib.py "$data" "$out/hnswlib-m16" 16 2>&1 | tee "$out/hnswlib-m16.log"
+          check_deadline
+          /usr/bin/time -v -o "$out/hnsw-m32.rss.txt" cargo run --release --locked --jobs 2 --example phase7_cloud_hnsw -- "$data" "$out/m32" 32 0 2>&1 | tee "$out/hnsw-m32.log"
+          check_deadline
+          /usr/bin/time -v -o "$out/hnswlib-m32.rss.txt" python3 examples/phase7_cloud_hnswlib.py "$data" "$out/hnswlib-m32" 32 2>&1 | tee "$out/hnswlib-m32.log"
+          check_deadline
+          for threads in 1 4; do
+            for trial in 1 2 3; do
+              check_deadline
+              RAYON_NUM_THREADS="$threads" /usr/bin/time -v -o "$out/turbo-t${threads}-trial${trial}.rss.txt" cargo run --release --locked --manifest-path benchmarks/phase7/turbovec-adapter/Cargo.toml -- "$data" "$out/turbo-t${threads}-trial${trial}" 50000 768 100 10 2>&1 | tee "$out/turbo-t${threads}-trial${trial}.log"
+            done
+          done
+          echo "Matched primary comparison complete on one runner; scalability fixtures remain in the earlier raw artifacts." | tee "$out/primary-complete.txt"
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase7-cloud-search-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/phase7/environment.txt
+            ${{ runner.temp }}/phase7/results/**
+            ${{ runner.temp }}/phase7/skipped.txt
+            ${{ runner.temp }}/phase7/phase4-reproduction.log
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,43 @@
+# Library checks only. Zero tests still pass. That does not mean vector search is correct.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    if: >-
+      github.ref != 'refs/heads/bench/phase7-cloud-search-20261215' &&
+      (github.ref != 'refs/heads/research/native-compressed-20261217' ||
+       github.event_name != 'push') &&
+      (github.ref != 'refs/heads/research/advanced-search-20261218' ||
+       github.event_name != 'push') &&
+      (github.ref != 'refs/heads/bench/phase8-cloud-20261216' ||
+       github.event_name != 'push' ||
+       github.event.head_commit.message != 'Phase 8D persistence benchmark trigger')
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --locked

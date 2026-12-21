@@ -1,0 +1,12 @@
+[package]
+name = "vectorforge-native-compressed-phase5"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vectorforge = { path = "../..", features = ["turbovec"] }
+prototype = { package = "vectorforge-native-compressed-prototype", path = "../native-compressed-prototype" }
+
+[lints.rust]
+unsafe_code = "forbid"

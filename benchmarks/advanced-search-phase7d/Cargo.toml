@@ -1,0 +1,16 @@
+[package]
+name = "vectorforge-advanced-search-phase7d"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vectorforge = { path = "../..", features = ["turbovec"] }
+turbovec = { path = "../../crates/turbovec", features = ["research-trace"] }
+turbovec_upstream = { package = "turbovec", git = "https://github.com/RyanCodrai/turbovec", rev = "c3b043b992290ff223b903046af7f6683768241c" }
+statrs = "=0.17.1"
+sha2 = { version = "=0.11.3", default-features = false }
+
+[lints.rust]
+unsafe_code = "allow"
+dead_code = "allow"

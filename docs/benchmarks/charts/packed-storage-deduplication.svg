@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="268" viewBox="0 0 820 268">
+<rect width="100%" height="100%" fill="#fff"/>
+<text x="24" y="34" font-size="22" font-family="sans-serif" font-weight="700">Packed snapshot size reduction by duplicate rate</text>
+<text x="24" y="57" font-size="12" font-family="sans-serif" fill="#555">50,000 × 768; 0% duplicates made packed 1.17% larger</text>
+<line x1="270.0" y1="70" x2="270.0" y2="206" stroke="#ddd"/>
+<text x="270.0" y="250" font-size="11" text-anchor="middle" font-family="sans-serif" fill="#444">0</text>
+<line x1="390.0" y1="70" x2="390.0" y2="206" stroke="#ddd"/>
+<text x="390.0" y="250" font-size="11" text-anchor="middle" font-family="sans-serif" fill="#444">24.6</text>
+<line x1="510.0" y1="70" x2="510.0" y2="206" stroke="#ddd"/>
+<text x="510.0" y="250" font-size="11" text-anchor="middle" font-family="sans-serif" fill="#444">49.3</text>
+<line x1="630.0" y1="70" x2="630.0" y2="206" stroke="#ddd"/>
+<text x="630.0" y="250" font-size="11" text-anchor="middle" font-family="sans-serif" fill="#444">73.9</text>
+<line x1="750.0" y1="70" x2="750.0" y2="206" stroke="#ddd"/>
+<text x="750.0" y="250" font-size="11" text-anchor="middle" font-family="sans-serif" fill="#444">98.6</text>
+<text x="260" y="94" font-size="12" text-anchor="end" font-family="sans-serif">25% duplicates</text>
+<rect x="270" y="78" width="117.0" height="21" rx="2" fill="#356a9a"/>
+<text x="394.0" y="93" font-size="11" font-family="sans-serif" fill="#222">24 % smaller</text>
+<text x="260" y="128" font-size="12" text-anchor="end" font-family="sans-serif">50% duplicates</text>
+<rect x="270" y="112" width="239.6" height="21" rx="2" fill="#356a9a"/>
+<text x="516.6" y="127" font-size="11" font-family="sans-serif" fill="#222">49.2 % smaller</text>
+<text x="260" y="162" font-size="12" text-anchor="end" font-family="sans-serif">90% duplicates</text>
+<rect x="270" y="146" width="435.8" height="21" rx="2" fill="#356a9a"/>
+<text x="712.8" y="161" font-size="11" font-family="sans-serif" fill="#222">89.5 % smaller</text>
+<text x="260" y="196" font-size="12" text-anchor="end" font-family="sans-serif">99% duplicates</text>
+<rect x="270" y="180" width="480.0" height="21" rx="2" fill="#356a9a"/>
+<text x="757.0" y="195" font-size="11" font-family="sans-serif" fill="#222">98.6 % smaller</text>
+<text x="510.0" y="264" font-size="11" text-anchor="middle" font-family="sans-serif" fill="#444">% smaller</text>
+</svg>

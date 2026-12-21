@@ -1,0 +1,75 @@
+# One headline comparison. A push changes this file on
+# bench/hnsw-headline-phase4 and starts the job. Later pushes that leave
+# this file alone do not start it again.
+name: HNSW headline phase 4
+
+on:
+  push:
+    branches:
+      - bench/hnsw-headline-phase4
+    paths:
+      - .github/workflows/hnsw-headline-phase4.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hnsw-headline-phase4
+  cancel-in-progress: false
+
+jobs:
+  headline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Record runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/hnsw-headline"
+          {
+            echo "recorded_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "github_run_id: ${GITHUB_RUN_ID}"
+            echo "github_sha: ${GITHUB_SHA}"
+            uname -a
+            lscpu
+            grep -E 'MemTotal|MemAvailable' /proc/meminfo
+            rustc -V
+            cargo -V
+            python3 --version
+          } | tee "$RUNNER_TEMP/hnsw-headline/environment.txt"
+      - name: Compare M=16 and maybe M=32
+        timeout-minutes: 75
+        env:
+          VECTORFORGE_BUILD_PROGRESS: "1"
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          deadline=$((start + 68 * 60))
+          out="$RUNNER_TEMP/hnsw-headline"
+          common=(--stage a --rows 50000 --dim 768 --metric dot --shape spread --queries 100 --trials 1 --warmup 5 --ef-list 128,256,512,1024 --ef-construction 128)
+          cargo build --release --locked --jobs 2 --example hnsw_benchmark
+          ./target/release/examples/hnsw_benchmark "${common[@]}" --m 16 --name optimised-m16 --out "$out/optimised-m16" 2>&1 | tee "$out/optimised-m16.log"
+          RUSTFLAGS="--cfg vectorforge_public_score" cargo build --release --locked --jobs 2 --example hnsw_benchmark --target-dir target-original
+          ./target-original/release/examples/hnsw_benchmark "${common[@]}" --m 16 --name original-m16 --out "$out/original-m16" 2>&1 | tee "$out/original-m16.log"
+          python3 -m pip install --disable-pip-version-check "hnswlib==0.8.0"
+          python3 examples/hnswlib_headline.py "$out/optimised-m16" 16 128 128,256,512,1024 | tee "$out/hnswlib-m16.log"
+          now=$(date +%s)
+          if [ "$now" -lt "$deadline" ]; then
+            ./target/release/examples/hnsw_benchmark "${common[@]}" --m 32 --name optimised-m32 --out "$out/optimised-m32" 2>&1 | tee "$out/optimised-m32.log"
+            python3 examples/hnswlib_headline.py "$out/optimised-m32" 32 128 128,256,512,1024 | tee "$out/hnswlib-m32.log"
+          else
+            echo "skipped M=32 because the deadline passed" | tee "$out/skipped-m32.txt"
+          fi
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hnsw-headline-phase4-${{ github.run_id }}
+          path: ${{ runner.temp }}/hnsw-headline
+          if-no-files-found: warn
+          retention-days: 14

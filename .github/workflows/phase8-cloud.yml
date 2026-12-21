@@ -1,0 +1,46 @@
+name: Phase 8 focused cloud benchmark
+
+run-name: Phase 8 cloud benchmark (${{ github.ref_name }})
+
+on:
+  push:
+    branches:
+      - 'bench/phase8-cloud-20261216'
+    paths:
+      - '.github/workflows/phase8-cloud.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase8-cloud-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  focused-retrieval:
+    if: github.event.head_commit.message == 'Phase 8D persistence benchmark trigger'
+    name: Tests and persisted historical index comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out this experimental commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Test, build, generate verified fixture, and measure
+        shell: bash
+        env:
+          VECTORFORGE_PHASE8D_PERSISTENCE: '1'
+        run: bash benchmarks/phase8-cloud/run_focused.sh
+
+      - name: Upload compact results and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase8-cloud-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vectorforge-phase8-cloud/results/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 6
