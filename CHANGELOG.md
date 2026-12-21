@@ -6,12 +6,20 @@ Notable changes are recorded here for each release and development milestone.
 
 ### Added
 
-- Public V2 Phase 0 architecture, compatibility decisions, persistence constraints, and proposed implementation plan.
-- A proposed GitHub milestone and issue structure for review.
-- VFCM v1 commit identity, canonical encoding, validation, and persistence specification for V2.1.
-- ADR 0017 recording the immutable commit identity and persistence decision.
-- Add typed ManifestId and CommitId APIs, immutable commit persistence, ancestry checks, and explicit history-closure validation.
-- Add independent canonical record and identity golden vectors for manifest, parent, metadata, timestamp, and parent-order variations.
+- ADR 0018 records the proposed V2.2 OS-backed writer lock and branch-reference publication contract for maintainer review.
+
+## Development milestones
+
+### V2.1 - Immutable commit records (2026-12-21)
+
+- Added typed `ManifestId` and `CommitId`, VFCM v1 canonical encoding, checksummed immutable commit persistence, ancestry validation, and explicit V1-root compatibility.
+- Added independent golden vectors for manifest identity, parent relationships and order, metadata presence, timestamp boundaries, and record encoding.
+- Validated default and no-default feature builds, Clippy, formatting, unit, integration, and documentation tests on Linux and Windows in [PR #12](https://github.com/Daudu-Joseph/vectorforge/pull/12).
+
+### V2.2 - Branches and ancestry (planned)
+
+- Issue #4 evaluates cross-process writer locking and platform durability before mutable references are implemented.
+- Issues #5 and #6 cover compare-and-swap branch references, detached commit access, historical search, and ancestry queries after the locking decision is reviewed.
 
 ### CI
 

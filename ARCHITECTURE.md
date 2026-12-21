@@ -88,7 +88,7 @@ Reranking corrects scores and ordering among candidates that arrive. It cannot r
 
 VectorForge source uses safe Rust. The vendored TurboVec-derived crate includes upstream SIMD unsafe code and needs its own review boundary. Runtime CPU capabilities do not prove a kernel was entered; report actual kernel entry only when directly observed. The final benchmark recorded CPU feature classification, not actual runtime-kernel execution.
 
-The architecture is an embedded library, not a service. The repository does not establish multi-process coordination, a multi-writer protocol, universal workload routing, a distributed service, GPU execution, or an automatic storage compactor. Current persistence and derived-index correctness tests are not a power-cut experiment.
+The architecture is an embedded library, not a service. V2.1 adds immutable commits but no mutable references. ADR 0018 proposes a persistent operating-system file lock for later cross-process writers; branch references and their compare-and-swap protocol are not implemented. The repository does not establish distributed coordination, universal workload routing, GPU execution, or an automatic storage compactor. Current persistence and derived-index correctness tests are not a power-cut experiment.
 
 ## Decisions and detailed formats
 
