@@ -36,7 +36,7 @@ Publication uses the existing immutable-file helper: write a same-directory temp
 
 `CommitStore::get` verifies one record's syntax, checksum, and path identity. `CommitStore::validate_history` verifies the reachable commit graph, each referenced manifest identity, and every canonical payload. A publication verifies the candidate manifest and payload closure, and verifies the existing ancestry graph; it does not reread every ancestor's payloads. This bounds normal append work to the candidate snapshot plus the ancestor graph. Since the current V1 object store has no deletion API, missing historical objects indicate external damage or corruption; callers can request full closure validation explicitly.
 
-For `V` immutable V1 names, `N` manifest bytes per name, `P` candidate payload references, and `A` ancestor records, manifest discovery is O(V * N) in the current implementation, candidate resolution is proportional to P and payload bytes, and ancestry validation is O(A) time and O(A) memory. No secondary lookup index or cache is introduced in V2.1.
+For `V` immutable V1 names and total `N` bytes across manifests scanned, manifest discovery is O(V + N) in the current implementation. Candidate resolution is proportional to its `P` payload references and payload bytes. Ancestry validation is O(C + E) time and O(C + E) memory for `C` reachable commits and `E` parent edges; the traversal stack can hold pending edges, and each commit is loaded once. Since each record has at most 1,024 parents, E is bounded by 1,024C. No secondary lookup index or cache is introduced in V2.1.
 
 ## Durability and compatibility
 

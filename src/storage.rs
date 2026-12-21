@@ -497,6 +497,12 @@ pub(crate) fn publish_immutable_file(
     }
     #[cfg(test)]
     pause_for_kill("before-create");
+    #[cfg(test)]
+    if fault::take(fault::BEFORE_CREATE) {
+        return Err(StorageError::Io(io::Error::other(
+            "injected failure before temporary-file creation",
+        )));
+    }
     let (file, temporary) = exclusive_temporary(destination)?;
     match write_immutable(file, &temporary, destination, parent, encode) {
         Ok(()) => Ok(()),
@@ -522,6 +528,12 @@ fn write_immutable(
     drop(file);
     #[cfg(test)]
     pause_for_kill("after-sync");
+    #[cfg(test)]
+    if fault::take(fault::AFTER_SYNC) {
+        return Err(StorageError::Io(io::Error::other(
+            "injected failure after temporary-file sync",
+        )));
+    }
     fs::hard_link(temporary, destination)?;
     #[cfg(test)]
     pause_for_kill("after-link");
@@ -634,6 +646,8 @@ mod fault {
     pub const BEFORE_RENAME: u8 = 1;
     pub const AFTER_RENAME: u8 = 2;
     pub const AFTER_LINK: u8 = 3;
+    pub const BEFORE_CREATE: u8 = 4;
+    pub const AFTER_SYNC: u8 = 5;
 
     pub fn arm(point: u8) {
         POINT.set(point);
@@ -658,6 +672,16 @@ mod fault {
 #[cfg(test)]
 pub(crate) fn arm_after_immutable_link() {
     fault::arm(fault::AFTER_LINK);
+}
+
+#[cfg(test)]
+pub(crate) fn fail_before_immutable_create() {
+    fault::arm(fault::BEFORE_CREATE);
+}
+
+#[cfg(test)]
+pub(crate) fn fail_after_immutable_sync() {
+    fault::arm(fault::AFTER_SYNC);
 }
 
 #[cfg(test)]

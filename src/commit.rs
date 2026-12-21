@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
@@ -405,7 +405,7 @@ impl<'a> CommitStore<'a> {
 
     /// Read and validate one commit file and its content-addressed path.
     pub fn get(&self, id: CommitId) -> Result<Commit, CommitError> {
-        let bytes = fs::read(self.path(id))?;
+        let bytes = read_record(&self.path(id))?;
         Commit::decode(&bytes, id)
     }
 
@@ -468,7 +468,7 @@ impl<'a> CommitStore<'a> {
     }
 
     fn confirm_duplicate(&self, id: CommitId, expected: &[u8]) -> Result<CommitId, CommitError> {
-        let existing = fs::read(self.path(id))?;
+        let existing = read_record(&self.path(id))?;
         Commit::decode(&existing, id)?;
         if existing == expected {
             Ok(id)
@@ -496,6 +496,26 @@ impl<'a> CommitStore<'a> {
     fn path(&self, id: CommitId) -> PathBuf {
         self.directory.join(format!("c-{id}.vfcm"))
     }
+}
+
+fn read_record(path: &PathBuf) -> Result<Vec<u8>, CommitError> {
+    let file = fs::File::open(path)?;
+    let declared = file.metadata()?.len();
+    if declared > MAX_RECORD_BYTES as u64 {
+        return Err(CommitError::Format(CommitFormatError::Limit));
+    }
+    let capacity =
+        usize::try_from(declared).map_err(|_| CommitError::Format(CommitFormatError::Limit))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|_| CommitError::Format(CommitFormatError::Limit))?;
+    let mut bounded = file.take(MAX_RECORD_BYTES as u64 + 1);
+    bounded.read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(CommitError::Format(CommitFormatError::Limit));
+    }
+    Ok(bytes)
 }
 
 fn walk_ancestry(
@@ -615,6 +635,25 @@ mod tests {
     use super::*;
     use crate::manifest::Manifest;
 
+    fn publication_fixture(label: &str) -> (PathBuf, VersionStore, Manifest) {
+        let root =
+            std::env::temp_dir().join(format!("vectorforge-v2-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut versions = VersionStore::open(&root, 1).expect("open");
+        versions.objects_mut().put_batch(&[&[1.0]]).expect("object");
+        let manifest = Manifest::try_from_records(
+            1,
+            crate::Metric::Dot,
+            vec![crate::LogicalRecord {
+                id: 1,
+                content_id: crate::ContentId::from_components(&[1.0]).expect("content"),
+            }],
+        )
+        .expect("manifest");
+        versions.publish_version("v1", &manifest).expect("version");
+        (root, versions, manifest)
+    }
+
     fn sample() -> Commit {
         Commit::new(
             ManifestId::from_bytes([1; ID_LEN]),
@@ -698,6 +737,19 @@ mod tests {
     }
 
     #[test]
+    fn store_rejects_oversized_files_before_unbounded_reading() {
+        let (root, versions, _) = publication_fixture("oversized");
+        let store = CommitStore::open(&versions).expect("commit store");
+        let id = CommitId::from_bytes([12; ID_LEN]);
+        fs::write(store.path(id), vec![0; MAX_RECORD_BYTES + 1]).expect("oversized record");
+        assert!(matches!(
+            store.get(id),
+            Err(CommitError::Format(CommitFormatError::Limit))
+        ));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn iterative_ancestry_walk_rejects_a_cycle() {
         let first = CommitId::from_bytes([10; ID_LEN]);
         let second = CommitId::from_bytes([11; ID_LEN]);
@@ -736,21 +788,7 @@ mod tests {
 
     #[test]
     fn interrupted_link_leaves_a_complete_reopenable_record() {
-        let root =
-            std::env::temp_dir().join(format!("vectorforge-v2-interrupt-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let mut versions = VersionStore::open(&root, 1).expect("open");
-        versions.objects_mut().put_batch(&[&[1.0]]).expect("object");
-        let manifest = Manifest::try_from_records(
-            1,
-            crate::Metric::Dot,
-            vec![crate::LogicalRecord {
-                id: 1,
-                content_id: crate::ContentId::from_components(&[1.0]).expect("content"),
-            }],
-        )
-        .expect("manifest");
-        versions.publish_version("v1", &manifest).expect("version");
+        let (root, versions, manifest) = publication_fixture("interrupt");
         let store = CommitStore::open(&versions).expect("commit store");
         let commit =
             Commit::new(manifest.id().expect("id"), vec![], None, None, None).expect("commit");
@@ -765,5 +803,37 @@ mod tests {
         assert_eq!(store.get(id).expect("complete visible file"), commit);
         assert_eq!(store.publish(&commit).expect("idempotent reopen"), id);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failures_before_create_and_after_sync_leave_no_published_record() {
+        for stage in ["before-create", "after-sync"] {
+            let (root, versions, manifest) = publication_fixture(stage);
+            let store = CommitStore::open(&versions).expect("commit store");
+            let commit =
+                Commit::new(manifest.id().expect("id"), vec![], None, None, None).expect("commit");
+            let id = commit.id().expect("id");
+            match stage {
+                "before-create" => storage::fail_before_immutable_create(),
+                "after-sync" => storage::fail_after_immutable_sync(),
+                _ => unreachable!(),
+            }
+            assert!(matches!(
+                store.publish(&commit),
+                Err(CommitError::Storage(StorageError::Io(_)))
+            ));
+            assert!(matches!(
+                store.get(id),
+                Err(CommitError::Storage(StorageError::Io(ref error)))
+                    if error.kind() == io::ErrorKind::NotFound
+            ));
+            assert!(
+                fs::read_dir(root.join("commits"))
+                    .expect("commit directory")
+                    .next()
+                    .is_none()
+            );
+            let _ = fs::remove_dir_all(root);
+        }
     }
 }

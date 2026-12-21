@@ -16,7 +16,7 @@ Commit records are immutable files under `commits/`, published using the existin
 
 - The same manifest may have several commit identities because parents or descriptive metadata differ.
 - Root, single-parent, and multi-parent records are representable, but V2.1 does not implement branch refs, rollback, merge, or GC.
-- Parent traversal and V1 manifest discovery are linear scans without an index; no cache is added before measurements justify one.
+- Parent traversal is O(C + E) for reachable commits and parent edges; V1 manifest discovery scans existing names and bytes. No cache is added before measurements justify one.
 - Existing V1 APIs and bytes remain unchanged.
 - Unix directory synchronization and Windows directory-entry limitations are reported separately. Process-crash evidence is not a power-loss guarantee.
 - Cross-process writer locking is a prerequisite for mutable refs, not immutable commit publication.
