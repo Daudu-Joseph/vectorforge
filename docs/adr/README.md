@@ -1,6 +1,6 @@
 # Architecture decision records
 
-These 16 records preserve the decisions made as VectorForge grew from one exact in-memory scan into a versioned storage library with an optional compressed candidate-search path. They are retained in their original files; this page is an index, not a replacement history.
+These records preserve the decisions made as VectorForge grew from one exact in-memory scan into a versioned storage library with an optional compressed candidate-search path. They are retained in their original files; this page is an index, not a replacement history.
 
 | ADR | Decision |
 | --- | --- |
@@ -21,5 +21,6 @@ These 16 records preserve the decisions made as VectorForge grew from one exact 
 | [0015](0015-hnsw-search.md) | Record HNSW query and recall decisions |
 | [0016](0016-internal-turbovec-engine.md) | Integrate pinned internal TurboVec behind an optional feature |
 | [0017](0017-commit-identity-and-persistence.md) | Define immutable V2 commit identity and persistence |
+| [0018](0018-cross-process-locking-and-reference-publication.md) | Evaluate OS-backed writer coordination and mutable reference publication |
 
 The later policy and derived-index boundaries are described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`EXPERIMENT_INDEX.md`](../../EXPERIMENT_INDEX.md).

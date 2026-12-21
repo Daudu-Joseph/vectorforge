@@ -1,6 +1,6 @@
 # VectorForge V2 Phase 0: version-control architecture
 
-Status: research proposal; no production implementation is authorized by this document.
+Status: Phase 0 architecture and research record. V2.1 implementation status is recorded at the end; this document does not authorize future implementation.
 
 ## Scope and design constraints
 
@@ -292,9 +292,9 @@ The complete temporary file is flushed and file-synced before an immutable hard 
 - Canonical V2 manifest format/version, including embedding-space field encoding, is deferred. V2.1 references the existing immutable V1 manifest identity without rewriting it.
 - Multiple-LCA merge synthesis remains unsupported by explicit decision.
 
-The first four items are scoped boundaries, not permissions to weaken validation. V2.1 may proceed without implementing the excluded features.
+The first four items are scoped boundaries, not permissions to weaken validation. V2.1 is implemented; the proposal below is retained as historical planning and is superseded by the public V2.2 issue sequence.
 
-## Dependency-ordered implementation tickets (proposal only)
+## Earlier dependency-ordered implementation proposal (superseded)
 
 | Ticket | Depends on | Deliverable and acceptance criteria |
 | --- | --- | --- |
@@ -309,7 +309,7 @@ The first four items are scoped boundaries, not permissions to weaken validation
 | V2.9 Generation identity investigation | V2.2; V2-0005 | Test canonical ordering/calibration and VFCI reopen parity; compare incremental changes with full rebuild; report reuse eligibility without changing default search. |
 | V2.10 Optional safe generation reuse | V2.9 and separate approval | Implement only proven reuse keys, membership masks, leases, invalidation and exact-result equivalence; preserve all existing search policy outputs/contracts. |
 
-V2.1 implementation is authorized on a focused public feature branch. The issue plan at [`github-plan.md`](github-plan.md) tracks the implementation; this phase table remains the dependency map for later work and does not authorize V2.2 or subsequent phases.
+The issue plan at [`github-plan.md`](github-plan.md) and the V2.2 sequence in the completion status below supersede this proposal.
 
 ## Historical open questions and remaining risks
 
@@ -326,4 +326,6 @@ V2.1 implementation is authorized on a focused public feature branch. The issue 
 
 ## Phase 0 completion boundary
 
-Phase 0 decisions are closed for the V2.1 scope by the decision closure above and ADR 0017. This document contains architecture and research planning; it does not claim branch, merge, GC, or power-loss implementation.
+Phase 0 decisions are closed for the V2.1 scope by the decision closure above and ADR 0017. PR #12 implemented V2.1 and merged into `development/v2` on 2026-12-21; issues #1-#3 and the V2.1 milestone are closed. CI passed on Linux and Windows for default and no-default feature configurations.
+
+V2.2 proceeds in dependency order: Issue #4 evaluates locking and durability; Issue #5 may implement branch references only after that decision is reviewed; Issue #6 adds detached access and ancestry behavior. ADR 0018 records the Issue #4 recommendation. This document does not claim that mutable references, rollback, merge, GC, or power-loss durability are implemented. The earlier proposed ticket table below is historical planning and is superseded by the public V2.2 issue sequence.
