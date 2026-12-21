@@ -11,6 +11,7 @@ Notable changes are recorded here for each release and development milestone.
 - VFCM v1 commit identity, canonical encoding, validation, and persistence specification for V2.1.
 - ADR 0017 recording the immutable commit identity and persistence decision.
 - Add typed ManifestId and CommitId APIs, immutable commit persistence, ancestry checks, and explicit history-closure validation.
+- Add independent canonical record and identity golden vectors for manifest, parent, metadata, timestamp, and parent-order variations.
 
 ### CI
 

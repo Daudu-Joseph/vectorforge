@@ -668,6 +668,106 @@ mod tests {
         .expect("valid fixture")
     }
 
+    fn decode_hex(text: &str) -> Vec<u8> {
+        text.as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).expect("ascii hex");
+                u8::from_str_radix(pair, 16).expect("hex byte")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn canonical_v1_golden_vectors_cover_identity_fields_and_parent_order() {
+        let manifest = ManifestId::from_bytes([1; ID_LEN]);
+        let first_parent = CommitId::from_bytes([2; ID_LEN]);
+        let second_parent = CommitId::from_bytes([3; ID_LEN]);
+        let cases = [
+            (
+                Commit::new(
+                    ManifestId::from_bytes([4; ID_LEN]),
+                    vec![],
+                    None,
+                    None,
+                    None,
+                )
+                .expect("different manifest"),
+                "6da09a8fc54352047b69a86c9b167b801bd9d376113d6262f79ad1d9731b3957",
+                "5646434d010004040404040404040404040404040404040404040404040404040404040404040000000000734e6dfce9497b32786d8d45e873a225549e3e2a0606aadd6566f1ae6ed12f84",
+            ),
+            (
+                Commit::new(manifest, vec![], None, None, None).expect("root"),
+                "a9673a9655986f0b427c8141b7d11a12372eedbda4bf5d653c75cb14ecd25553",
+                "5646434d010001010101010101010101010101010101010101010101010101010101010101010000000000990d57d01ba68991e84834d07906909cc0d33c94543d579bf7f4ca2a07ad58c1",
+            ),
+            (
+                Commit::new(
+                    manifest,
+                    vec![first_parent],
+                    Some(CommitTimestamp {
+                        seconds: i64::MAX,
+                        nanoseconds: 999_999_999,
+                    }),
+                    Some("a".into()),
+                    None,
+                )
+                .expect("single parent"),
+                "68180828f88f0524dc02bdd05a6c4bf20457ca960ed5d3c7888427123694e99a",
+                "5646434d010001010101010101010101010101010101010101010101010101010101010101010100020202020202020202020202020202020202020202020202020202020202020201ffffffffffffff7fffc99a3b0101000000610093ff445b320ab00fef2cab48b3ce5f2e78b2684e735a56edf3a864e6ce528463",
+            ),
+            (
+                Commit::new(
+                    manifest,
+                    vec![first_parent, second_parent],
+                    None,
+                    Some(String::new()),
+                    Some("m".into()),
+                )
+                .expect("multi-parent"),
+                "5512022cced89ec3cbcf6d44bc1ac05661ec7fcccd7bb4be5197d73312a70c7a",
+                "5646434d0100010101010101010101010101010101010101010101010101010101010101010102000202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300010000000001010000006d6a5e47b3e973d43535be680c10bfa932091d6493ab1766ddda7c4f2771619570",
+            ),
+            (
+                Commit::new(
+                    manifest,
+                    vec![second_parent, first_parent],
+                    None,
+                    Some(String::new()),
+                    Some("m".into()),
+                )
+                .expect("reversed multi-parent"),
+                "fb51098ebd7f574c003e0c20a74560448b88b17b150f07ed3d85f24faa15d307",
+                "5646434d0100010101010101010101010101010101010101010101010101010101010101010102000303030303030303030303030303030303030303030303030303030303030303020202020202020202020202020202020202020202020202020202020202020200010000000001010000006da4db0f3544be2e5d8d74feb5d2c3204a7e1d41c818fffbffee0e6de4a32e1a3e",
+            ),
+            (
+                Commit::new(
+                    manifest,
+                    vec![],
+                    Some(CommitTimestamp {
+                        seconds: i64::MIN,
+                        nanoseconds: 0,
+                    }),
+                    None,
+                    None,
+                )
+                .expect("minimum timestamp"),
+                "d961d64bb6d9ff92ffb3df36d9f005e51095267ccb52f6bc9d58b561bbf06ea1",
+                "5646434d010001010101010101010101010101010101010101010101010101010101010101010000010000000000000080000000000000e18c1fcf48aee5db6beb8fa54a6ee8e8c55cc971dc8ca572e725ac0e0185092d",
+            ),
+        ];
+
+        for (commit, expected_id, expected_record) in cases {
+            assert_eq!(commit.id().expect("id").to_string(), expected_id);
+            let record = commit.record_bytes().expect("record");
+            assert_eq!(record, decode_hex(expected_record));
+            assert_eq!(
+                Commit::decode(&record, commit.id().expect("id")).expect("decode"),
+                commit
+            );
+        }
+    }
+
     #[test]
     fn canonical_record_round_trips_and_detects_corruption_and_truncation() {
         let commit = sample();
@@ -747,6 +847,71 @@ mod tests {
             Err(CommitError::Format(CommitFormatError::Limit))
         ));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_invalid_tags_and_enforces_parent_and_text_limits() {
+        let root = Commit::new(
+            ManifestId::from_bytes([1; ID_LEN]),
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .expect("root");
+        let id = root.id().expect("id");
+        let mut invalid_tag = root.record_bytes().expect("record");
+        invalid_tag[40] = 2;
+        let body_end = invalid_tag.len() - CHECKSUM_LEN;
+        let checksum = Sha256::digest(&invalid_tag[..body_end]);
+        invalid_tag[body_end..].copy_from_slice(&checksum);
+        assert!(matches!(
+            Commit::decode(&invalid_tag, id),
+            Err(CommitError::Format(CommitFormatError::Tag))
+        ));
+
+        let mut parents = Vec::new();
+        for value in 0u64..MAX_PARENTS as u64 {
+            let mut bytes = [0; ID_LEN];
+            bytes[..8].copy_from_slice(&value.to_le_bytes());
+            parents.push(CommitId::from_bytes(bytes));
+        }
+        let maximum = Commit::new(root.manifest_id(), parents.clone(), None, None, None)
+            .expect("parent limit accepted");
+        let record = maximum.record_bytes().expect("max-parent record");
+        assert_eq!(
+            Commit::decode(&record, maximum.id().expect("id")).expect("decode"),
+            maximum
+        );
+        parents.push(CommitId::from_bytes([0xff; ID_LEN]));
+        assert!(matches!(
+            Commit::new(root.manifest_id(), parents, None, None, None),
+            Err(CommitError::Format(CommitFormatError::Limit))
+        ));
+
+        let text_at_limit = Commit::new(
+            root.manifest_id(),
+            vec![],
+            None,
+            Some("a".repeat(MAX_TEXT_BYTES)),
+            None,
+        )
+        .expect("text limit accepted");
+        let record = text_at_limit.record_bytes().expect("max-text record");
+        assert_eq!(
+            Commit::decode(&record, text_at_limit.id().expect("id")).expect("decode"),
+            text_at_limit
+        );
+        assert!(matches!(
+            Commit::new(
+                root.manifest_id(),
+                vec![],
+                None,
+                Some("a".repeat(MAX_TEXT_BYTES + 1)),
+                None,
+            ),
+            Err(CommitError::Format(CommitFormatError::Limit))
+        ));
     }
 
     #[test]
