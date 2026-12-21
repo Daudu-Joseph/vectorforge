@@ -11,7 +11,7 @@ All integers are unsigned little-endian except where stated. A record has exactl
 | Magic | 4 bytes | ASCII `VFBR` |
 | Format version | 2 bytes | `u16`, value 1 |
 | Branch-name length | 1 byte | `u8`, 1 through 63 |
-| Branch name | 1–63 bytes | ASCII bytes, exact canonical spelling |
+| Branch name | 1-63 bytes | ASCII bytes, exact canonical spelling |
 | Commit identity | 32 bytes | `CommitId` digest bytes |
 | Checksum | 32 bytes | SHA-256 defined below |
 
@@ -25,16 +25,19 @@ The total record length is `71 + name_length`, from 72 through 134 bytes. Decode
 
 ## Branch names and paths
 
-Names are 1–63 ASCII bytes matching `[a-z0-9]+(?:-[a-z0-9]+)*`. Uppercase, underscores, dots, separators, whitespace, Unicode, and empty names are rejected. The names `con`, `prn`, `aux`, `nul`, `com1` through `com9`, and `lpt1` through `lpt9` are rejected for Windows portability. This grammar prevents path traversal and case-folding collisions.
+Names are 1-63 ASCII bytes matching `[a-z0-9]+(?:-[a-z0-9]+)*`. Uppercase, underscores, dots, separators, whitespace, Unicode, and empty names are rejected. The names `con`, `prn`, `aux`, `nul`, `com1` through `com9`, and `lpt1` through `lpt9` are rejected for Windows portability. This grammar prevents path traversal and case-folding collisions.
 
 The reference path is `refs/branch-<name>.vfref`. The coordination file is `refs/.branch-writer.lock`; it is opened without truncation and is never replaced or deleted during normal operation. Its existence is not lock ownership.
 
 ## Operations
 
-Branch creation holds the store-wide writer lock, validates the target commit, rejects an existing name, then publishes a new reference without overwriting an existing destination. Advancement holds the same lock while reading and validating the old record, comparing the expected old CommitId, validating the new commit, and publishing the replacement. A stale expected value returns the current identity and makes no write.
+Branch creation holds the store-wide writer lock, validates the target commit, its reachable ancestry, manifests, and canonical payloads, rejects an existing name, then publishes a new reference without overwriting an existing destination. Advancement holds the same lock while reading and validating the old record, comparing the expected old CommitId, validating the new commit and its reachable data, and publishing the replacement. A stale expected value returns the current identity and makes no write.
 
 Lookup opens and decodes one record. Listing accepts only files in the canonical namespace, validates every record and target commit, and returns branches sorted by name. A malformed candidate in the namespace is an error; it is not silently skipped. Temporary siblings do not match the canonical `.vfref` suffix and are never promoted during reopening.
 
+## Work and lock scope
+
+A lookup validates the target commit and its reachable commit ancestry, manifests, and canonical payloads. Its work grows with the reachable commit graph, manifest lookup work, and referenced payload data; no constant-time lookup claim is made. Listing performs that validation for each branch. Branch creation and advancement serialize writers through one store-wide lock, held from the branch-head read through target validation and reference publication. Lock hold time therefore includes target-history validation and file synchronization. Readers do not acquire this lock. No latency measurement is claimed for this implementation.
 ## Publication and durability
 
 An advancement writes a unique same-directory temporary file with exclusive creation, writes the complete record, flushes and calls `sync_all`, then replaces the existing reference with same-directory `std::fs::rename`. It never deletes the current reference first. Branch creation uses a no-replace publication operation.

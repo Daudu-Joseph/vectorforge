@@ -685,6 +685,21 @@ pub(crate) fn fail_after_immutable_sync() {
 }
 
 #[cfg(test)]
+pub(crate) fn fail_before_replace() {
+    fault::arm(fault::BEFORE_RENAME);
+}
+
+#[cfg(test)]
+pub(crate) fn fail_after_replace() {
+    fault::arm(fault::AFTER_RENAME);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_publish_fault() {
+    fault::clear();
+}
+
+#[cfg(test)]
 std::thread_local! {
     static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
