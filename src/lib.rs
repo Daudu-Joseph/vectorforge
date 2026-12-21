@@ -35,6 +35,7 @@
 //! The approved behaviour is specified in
 //! `docs/specs/vectorforge-v0.1-draft.md`.
 
+mod branch;
 mod commit;
 mod content;
 pub mod hnsw;
@@ -48,6 +49,7 @@ mod version;
 #[cfg(feature = "turbovec")]
 pub mod turbovec;
 
+pub use branch::{BranchError, BranchFormatError, BranchName, BranchRef, BranchStore};
 pub use commit::{
     Commit, CommitError, CommitFormatError, CommitId, CommitStore, CommitTimestamp, HistoryReport,
     ManifestId,

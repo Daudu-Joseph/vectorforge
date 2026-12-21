@@ -6,6 +6,7 @@ Notable changes are recorded here for each release and development milestone.
 
 ### Added
 
+- Root-package MSRV metadata and CI validation for Rust 1.89.
 - ADR 0018 records the proposed V2.2 OS-backed writer lock and branch-reference publication contract for maintainer review.
 
 ## Development milestones

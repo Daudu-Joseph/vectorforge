@@ -2,6 +2,7 @@
 name = "vectorforge"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 license = "Apache-2.0"
 description = "Experimental embedded vector database with exact search, versioned storage, and optional approximate search."
 authors = ["Joseph Daudu"]
