@@ -248,7 +248,7 @@ checksum = SHA-256(canonical_commit_body)
 
 The body contains, in this exact order: `VFCM`; `u16` format version; 32-byte ManifestId; `u16` parent count; each 32-byte parent ID in caller-provided semantic order; timestamp presence byte and, when present, signed `i64` Unix seconds plus `u32` nanoseconds; author presence byte and, when present, `u32` UTF-8 byte length plus bytes; message presence byte and, when present, `u32` UTF-8 byte length plus bytes. The checksum trailer follows the body. Every listed field participates in CommitId; optional absence is encoded distinctly from presence, including an empty author or message. No machine clock, locale, map iteration, or implicit metadata is added by the encoder. Nanoseconds must be below 1,000,000,000. Strings are identity-bearing UTF-8 byte sequences; no Unicode normalization is performed. Parent order is significant. V1 allows zero through 1,024 parents so the record representation can express root, ordinary, and multi-parent commits; merge policy is a later phase.
 
-Canonical validation requires exact length, zero unknown/reserved fields, valid UTF-8, bounded strings/record size, supported version, valid timestamp, unique parents, valid checksum, and a recomputed CommitId match. The decoder rejects trailing bytes. Metadata is descriptive only; author and message do not confer authority.
+Canonical validation requires exact length, valid UTF-8, bounded strings and record size, supported version, valid timestamp, unique parents, valid checksum, and a recomputed CommitId match. Version 1 has no reserved fields. The decoder rejects unknown option tags and trailing bytes. Metadata is descriptive only; author and message do not confer authority. The exact limits and byte layout are specified in [`commit-record-v1.md`](../specs/commit-record-v1.md).
 
 ### ADR V2-0002 closed for V2.1; branch locking remains deferred
 
@@ -274,7 +274,7 @@ V2 manifests may carry an optional, explicit embedding-space identifier (opaque 
 
 ## Phase V2.1 specification: immutable commits
 
-V2.1 adds a `CommitId` newtype and immutable commit files under a new `commits/c-<lowercase-hex>.vfcm` namespace. The canonical record and identity rules are those in ADR V2-0001. Commit files do not contain vector payloads. They point to a manifest identity; manifests continue to name canonical payloads by existing ContentIds.
+V2.1 adds distinct `CommitId` and `ManifestId` newtypes and immutable commit files under a new `commits/c-<lowercase-hex>.vfcm` namespace. The canonical record and identity rules are specified in [`commit-record-v1.md`](../specs/commit-record-v1.md) and ADR 0017. Commit files do not contain vector payloads. They point to a manifest identity; manifests continue to name canonical payloads by existing ContentIds.
 
 Publication requires the referenced manifest to be present under one or more existing immutable named-version files, decode correctly, and resolve successfully against the existing ObjectStore. Every direct parent must exist and decode. An ancestry walk rejects missing/corrupt ancestors, duplicate/cyclic ancestry, and a candidate ID already present in its parent closure. Commits are immutable and never replace existing files. Reopening verifies format, bounded length, checksum, identity, and parent/manifest availability when history validation is requested.
 
@@ -309,14 +309,14 @@ The first four items are scoped boundaries, not permissions to weaken validation
 | V2.9 Generation identity investigation | V2.2; V2-0005 | Test canonical ordering/calibration and VFCI reopen parity; compare incremental changes with full rebuild; report reuse eligibility without changing default search. |
 | V2.10 Optional safe generation reuse | V2.9 and separate approval | Implement only proven reuse keys, membership masks, leases, invalidation and exact-result equivalence; preserve all existing search policy outputs/contracts. |
 
-Every ticket requires maintainer approval before implementation. This table does not authorize V2.1 work.
+V2.1 implementation is authorized on a focused public feature branch. The issue plan at [`github-plan.md`](github-plan.md) tracks the implementation; this phase table remains the dependency map for later work and does not authorize V2.2 or subsequent phases.
 
-## Unresolved decisions and risks
+## Historical open questions and remaining risks
 
-1. Is author/time/message metadata included in `CommitId`, and are commits content-addressed over those fields or only logical operation identity?
-2. Must every V2 manifest carry an embedding-space fingerprint, or may the system store unknown provenance and expose that uncertainty?
-3. Is merge restricted to exactly one LCA for the first release? This proposal says yes; recursive-base synthesis is deferred.
-4. What cross-process writer lock can be implemented safely without a new dependency or unacceptable platform split?
+1. The metadata inclusion and encoding question is closed by ADR 0017 and the VFCM v1 specification.
+2. V2 manifests may omit embedding-space identifiers; omission means unknown. The canonical V2 manifest format remains deferred.
+3. Initial merge rejects multiple best common ancestors with a typed error; recursive-base synthesis is deferred.
+4. A cross-process writer lock remains required before mutable branch refs; V2.1 does not implement refs.
 5. What are the supported process-crash and power-loss guarantees on Windows and each supported Unix filesystem?
 6. How are active search leases represented across processes, and how can GC distinguish a dead process from a paused one?
 7. Is V1 named-version retention permanently non-deletable, or may a later opt-in retention policy remove labels?
@@ -326,4 +326,4 @@ Every ticket requires maintainer approval before implementation. This table does
 
 ## Phase 0 completion boundary
 
-Phase 0 is complete when maintainers review the current-implementation audit, decide the open format/locking/metadata/LCA/retention questions, and approve or revise these ADRs and tickets. It has no production code, no benchmark output, and no claims of branch, merge, GC, or power-loss implementation.
+Phase 0 decisions are closed for the V2.1 scope by the decision closure above and ADR 0017. This document contains architecture and research planning; it does not claim branch, merge, GC, or power-loss implementation.

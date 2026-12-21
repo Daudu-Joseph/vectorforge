@@ -8,6 +8,8 @@ Notable changes are recorded here for each release and development milestone.
 
 - Public V2 Phase 0 architecture, compatibility decisions, persistence constraints, and proposed implementation plan.
 - A proposed GitHub milestone and issue structure for review.
+- VFCM v1 commit identity, canonical encoding, validation, and persistence specification for V2.1.
+- ADR 0017 recording the immutable commit identity and persistence decision.
 
 ### CI
 
