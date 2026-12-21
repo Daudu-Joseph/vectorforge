@@ -22,8 +22,10 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
+use crate::manifest::Manifest;
 use crate::storage::{self, StorageError};
 use crate::version::VersionStore;
+use crate::{Collection, ContentId, Hit};
 
 const MAGIC: &[u8; 4] = b"VFCM";
 const VERSION: u16 = 1;
@@ -408,6 +410,177 @@ impl<'a> CommitStore<'a> {
         let bytes = read_record(&self.path(id))?;
         Commit::decode(&bytes, id)
     }
+    /// Return a commit's parents in the order stored in its canonical record.
+    pub fn parents(&self, id: CommitId) -> Result<Vec<CommitId>, CommitError> {
+        let commit = self.get_requested_commit(id)?;
+        let mut parents = Vec::new();
+        parents
+            .try_reserve_exact(commit.parents().len())
+            .map_err(|_| CommitError::Resource)?;
+        parents.extend_from_slice(commit.parents());
+        Ok(parents)
+    }
+
+    /// Find the immutable V1 manifest referenced by `id` without creating a named version.
+    /// This scans named manifests by identity but does not read canonical payloads.
+    pub fn manifest_for_commit(&self, id: CommitId) -> Result<Manifest, CommitError> {
+        let commit = self.get_requested_commit(id)?;
+        self.find_manifest(commit.manifest_id())
+    }
+
+    /// Resolve and validate the complete commit ancestry and payload closure into an owned snapshot.
+    /// Use the returned collection for repeated searches; no named-version file is created.
+    pub fn prepare_commit(&self, id: CommitId) -> Result<Collection, CommitError> {
+        let graph = self.validate_heads(&[id])?;
+        let target = graph.commits.get(&id).ok_or(CommitError::Resource)?;
+        let target_manifest = target.manifest_id();
+        let mut seen = HashSet::new();
+        seen.try_reserve(graph.commits.len())
+            .map_err(|_| CommitError::Resource)?;
+        let mut prepared = None;
+        for commit_id in &graph.preorder {
+            let commit = graph.commits.get(commit_id).ok_or(CommitError::Resource)?;
+            let manifest_id = commit.manifest_id();
+            if !seen.insert(manifest_id) {
+                continue;
+            }
+            let manifest = self.find_manifest(manifest_id)?;
+            let collection = self.resolve_manifest(&manifest)?;
+            if manifest_id == target_manifest {
+                prepared = Some(collection);
+            }
+        }
+        prepared.ok_or(CommitError::Resource)
+    }
+
+    /// Perform exact historical search by CommitId. Use [`Self::prepare_commit`] for repeated queries.
+    pub fn search_commit(
+        &self,
+        id: CommitId,
+        query: &[f32],
+        k: usize,
+    ) -> Result<Vec<Hit>, CommitError> {
+        self.prepare_commit(id)?
+            .search(query, k)
+            .map_err(|error| CommitError::Storage(StorageError::Rejected(error)))
+    }
+
+    /// Return whether `ancestor` is reachable from `descendant`. A commit is its own ancestor.
+    pub fn is_ancestor(
+        &self,
+        ancestor: CommitId,
+        descendant: CommitId,
+    ) -> Result<bool, CommitError> {
+        let graph = self.validate_heads(&[descendant, ancestor])?;
+        Ok(reachable_ids(descendant, &graph.commits)?.contains(&ancestor))
+    }
+
+    /// Return reachable commits in deterministic depth-first preorder: head first, then parents in stored order.
+    pub fn reachable_history(&self, head: CommitId) -> Result<Vec<CommitId>, CommitError> {
+        Ok(self.validate_heads(&[head])?.preorder)
+    }
+
+    /// Return a unique best common ancestor, `None` for unrelated histories, or `AmbiguousBase`.
+    pub fn common_ancestor(
+        &self,
+        left: CommitId,
+        right: CommitId,
+    ) -> Result<Option<CommitId>, CommitError> {
+        let graph = self.validate_heads(&[left, right])?;
+        let left_ancestors = reachable_ids(left, &graph.commits)?;
+        let right_ancestors = reachable_ids(right, &graph.commits)?;
+        let mut common = HashSet::new();
+        common
+            .try_reserve(left_ancestors.len().min(right_ancestors.len()))
+            .map_err(|_| CommitError::Resource)?;
+        for id in left_ancestors.intersection(&right_ancestors) {
+            common.insert(*id);
+        }
+        if common.is_empty() {
+            return Ok(None);
+        }
+
+        let mut pending = Vec::new();
+        let mut visited = HashSet::new();
+        let mut dominated = HashSet::new();
+        pending
+            .try_reserve(graph.commits.len())
+            .map_err(|_| CommitError::Resource)?;
+        visited
+            .try_reserve(graph.commits.len())
+            .map_err(|_| CommitError::Resource)?;
+        dominated
+            .try_reserve(common.len())
+            .map_err(|_| CommitError::Resource)?;
+        for id in &common {
+            let commit = graph.commits.get(id).ok_or(CommitError::Resource)?;
+            pending
+                .try_reserve(commit.parents().len())
+                .map_err(|_| CommitError::Resource)?;
+            pending.extend_from_slice(commit.parents());
+        }
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if common.contains(&id) {
+                dominated.insert(id);
+            }
+            let commit = graph.commits.get(&id).ok_or(CommitError::Resource)?;
+            pending
+                .try_reserve(commit.parents().len())
+                .map_err(|_| CommitError::Resource)?;
+            pending.extend_from_slice(commit.parents());
+        }
+        let mut best = Vec::new();
+        best.try_reserve_exact(common.len())
+            .map_err(|_| CommitError::Resource)?;
+        best.extend(common.into_iter().filter(|id| !dominated.contains(id)));
+        best.sort_unstable();
+        match best.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some(*only)),
+            _ => Err(CommitError::AmbiguousBase { candidates: best }),
+        }
+    }
+
+    fn get_requested_commit(&self, id: CommitId) -> Result<Commit, CommitError> {
+        self.get(id).map_err(|error| match error {
+            CommitError::Storage(StorageError::Io(ref io))
+                if io.kind() == io::ErrorKind::NotFound =>
+            {
+                CommitError::MissingCommit(id)
+            }
+            other => other,
+        })
+    }
+
+    fn find_manifest(&self, id: ManifestId) -> Result<Manifest, CommitError> {
+        self.versions
+            .find_manifest_by_id(id)
+            .map_err(|error| match error {
+                StorageError::Io(ref io) if io.kind() == io::ErrorKind::NotFound => {
+                    CommitError::MissingManifest(id)
+                }
+                other => CommitError::Storage(other),
+            })
+    }
+
+    fn resolve_manifest(&self, manifest: &Manifest) -> Result<Collection, CommitError> {
+        for record in manifest.records() {
+            if !self.versions.objects().contains(&record.content_id) {
+                return Err(CommitError::MissingPayload(record.content_id));
+            }
+        }
+        manifest
+            .resolve(self.versions.objects())
+            .map_err(|error| match error {
+                StorageError::Io(ref io) if io.kind() == io::ErrorKind::NotFound => {
+                    CommitError::MissingPayloadSegment
+                }
+                other => CommitError::Storage(other),
+            })
+    }
 
     /// Publish an immutable commit after validating its manifest and ancestry.
     pub fn publish(&self, commit: &Commit) -> Result<CommitId, CommitError> {
@@ -481,8 +654,27 @@ impl<'a> CommitStore<'a> {
         &self,
         roots: &[CommitId],
     ) -> Result<HashMap<CommitId, Commit>, CommitError> {
+        Ok(walk_ancestry(roots, |id| {
+            self.get(id).map_err(|error| match error {
+                CommitError::Storage(StorageError::Io(ref io))
+                    if io.kind() == io::ErrorKind::NotFound =>
+                {
+                    CommitError::MissingParent(id)
+                }
+                other => other,
+            })
+        })?
+        .commits)
+    }
+
+    fn validate_heads(&self, roots: &[CommitId]) -> Result<AncestryGraph, CommitError> {
         walk_ancestry(roots, |id| {
             self.get(id).map_err(|error| match error {
+                CommitError::Storage(StorageError::Io(ref io))
+                    if io.kind() == io::ErrorKind::NotFound && roots.contains(&id) =>
+                {
+                    CommitError::MissingCommit(id)
+                }
                 CommitError::Storage(StorageError::Io(ref io))
                     if io.kind() == io::ErrorKind::NotFound =>
                 {
@@ -518,13 +710,22 @@ fn read_record(path: &PathBuf) -> Result<Vec<u8>, CommitError> {
     Ok(bytes)
 }
 
+struct AncestryGraph {
+    commits: HashMap<CommitId, Commit>,
+    preorder: Vec<CommitId>,
+}
+
 fn walk_ancestry(
     roots: &[CommitId],
     mut load: impl FnMut(CommitId) -> Result<Commit, CommitError>,
-) -> Result<HashMap<CommitId, Commit>, CommitError> {
+) -> Result<AncestryGraph, CommitError> {
     let mut states = HashMap::<CommitId, u8>::new();
     let mut commits = HashMap::new();
+    let mut preorder = Vec::new();
     let mut stack = Vec::new();
+    stack
+        .try_reserve(roots.len())
+        .map_err(|_| CommitError::Resource)?;
     for root in roots.iter().rev() {
         stack.push((*root, false));
     }
@@ -539,14 +740,47 @@ fn walk_ancestry(
             _ => {}
         }
         let commit = load(id)?;
+        states.try_reserve(1).map_err(|_| CommitError::Resource)?;
+        commits.try_reserve(1).map_err(|_| CommitError::Resource)?;
+        preorder.try_reserve(1).map_err(|_| CommitError::Resource)?;
+        stack
+            .try_reserve(commit.parents().len().saturating_add(1))
+            .map_err(|_| CommitError::Resource)?;
         states.insert(id, 1);
+        preorder.push(id);
         stack.push((id, true));
         for parent in commit.parents().iter().rev() {
             stack.push((*parent, false));
         }
         commits.insert(id, commit);
     }
-    Ok(commits)
+    Ok(AncestryGraph { commits, preorder })
+}
+
+fn reachable_ids(
+    start: CommitId,
+    graph: &HashMap<CommitId, Commit>,
+) -> Result<HashSet<CommitId>, CommitError> {
+    let mut reachable = HashSet::new();
+    let mut pending = Vec::new();
+    reachable
+        .try_reserve(graph.len())
+        .map_err(|_| CommitError::Resource)?;
+    pending
+        .try_reserve(graph.len())
+        .map_err(|_| CommitError::Resource)?;
+    pending.push(start);
+    while let Some(id) = pending.pop() {
+        if !reachable.insert(id) {
+            continue;
+        }
+        let commit = graph.get(&id).ok_or(CommitError::Resource)?;
+        pending
+            .try_reserve(commit.parents().len())
+            .map_err(|_| CommitError::Resource)?;
+        pending.extend_from_slice(commit.parents());
+    }
+    Ok(reachable)
 }
 
 /// Counts from a successful full closure validation.
@@ -590,10 +824,15 @@ pub enum CommitFormatError {
 pub enum CommitError {
     Storage(StorageError),
     Format(CommitFormatError),
+    MissingCommit(CommitId),
     MissingManifest(ManifestId),
+    MissingPayload(ContentId),
+    MissingPayloadSegment,
     MissingParent(CommitId),
+    AmbiguousBase { candidates: Vec<CommitId> },
     Cycle(CommitId),
     Collision(CommitId),
+    Resource,
 }
 
 impl fmt::Display for CommitError {
@@ -601,10 +840,23 @@ impl fmt::Display for CommitError {
         match self {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Format(error) => write!(formatter, "invalid commit record: {error:?}"),
+            Self::MissingCommit(id) => write!(formatter, "commit {id} is not published"),
             Self::MissingManifest(id) => write!(formatter, "manifest {id} is not published"),
+            Self::MissingPayload(id) => {
+                write!(formatter, "canonical payload {id} is not published")
+            }
+            Self::MissingPayloadSegment => {
+                formatter.write_str("a canonical payload segment is missing")
+            }
             Self::MissingParent(id) => write!(formatter, "parent commit {id} is not published"),
+            Self::AmbiguousBase { candidates } => {
+                write!(formatter, "multiple best common ancestors: {candidates:?}")
+            }
             Self::Cycle(id) => write!(formatter, "commit ancestry contains a cycle at {id}"),
             Self::Collision(id) => write!(formatter, "commit identity collision at {id}"),
+            Self::Resource => {
+                formatter.write_str("unable to reserve memory for commit history operation")
+            }
         }
     }
 }
@@ -1001,5 +1253,24 @@ mod tests {
             );
             let _ = fs::remove_dir_all(root);
         }
+    }
+    #[test]
+    fn missing_payload_identity_has_a_typed_error() {
+        let (_root, versions, _published) = publication_fixture("missing-payload-id");
+        let store = CommitStore::open(&versions).expect("commit store");
+        let missing = crate::ContentId::from_digest([0xA7; ID_LEN]);
+        let manifest = Manifest::try_from_records(
+            1,
+            crate::Metric::Dot,
+            vec![crate::LogicalRecord {
+                id: 99,
+                content_id: missing,
+            }],
+        )
+        .expect("synthetic manifest");
+        assert!(matches!(
+            store.resolve_manifest(&manifest),
+            Err(CommitError::MissingPayload(id)) if id == missing
+        ));
     }
 }
