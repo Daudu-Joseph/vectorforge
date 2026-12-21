@@ -1,25 +1,73 @@
-# Library checks only. Zero tests still pass. That does not mean vector search is correct.
+# No workflow-level path filters: the final CI result is emitted on every PR.
+# Documentation-only changes run a small scope/whitespace check and skip Rust.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  scope:
+    name: Change scope
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - name: Checkout history for the change comparison
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Check patch whitespace and classify changed files
+        id: diff
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          PUSH_BEFORE: ${{ github.event.before || '' }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$PR_BASE"
+            diff_range=("${base}...${CURRENT_SHA}")
+          else
+            base="$PUSH_BEFORE"
+            diff_range=("${base}" "${CURRENT_SHA}")
+          fi
+
+          docs_only=true
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            docs_only=false
+          else
+            git diff --check "${diff_range[@]}"
+            mapfile -t changed < <(git diff --name-only "${diff_range[@]}")
+            if [[ ${#changed[@]} -eq 0 ]]; then
+              docs_only=false
+            fi
+            for path in "${changed[@]}"; do
+              case "$path" in
+                *.md|docs/*|LICENSE|NOTICE|UPSTREAM.md|CHANGELOG.md) ;;
+                *) docs_only=false ;;
+              esac
+            done
+          fi
+
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "Documentation-only change: $docs_only"
+
   rust:
-    if: >-
-      github.ref != 'refs/heads/bench/phase7-cloud-search-20261215' &&
-      (github.ref != 'refs/heads/research/native-compressed-20261217' ||
-       github.event_name != 'push') &&
-      (github.ref != 'refs/heads/research/advanced-search-20261218' ||
-       github.event_name != 'push') &&
-      (github.ref != 'refs/heads/bench/phase8-cloud-20261216' ||
-       github.event_name != 'push' ||
-       github.event.head_commit.message != 'Phase 8D persistence benchmark trigger')
-    name: ${{ matrix.os }}
+    name: Rust (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -41,3 +89,31 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --locked
+
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [scope, rust]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require applicable validation to succeed
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          RUST_RESULT: ${{ needs.rust.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Change-scope and whitespace validation did not succeed."
+            exit 1
+          fi
+          if [[ "$DOCS_ONLY" == "true" && "$RUST_RESULT" == "skipped" ]]; then
+            echo "Documentation-only change passed; Rust matrix was not applicable."
+            exit 0
+          fi
+          if [[ "$RUST_RESULT" != "success" ]]; then
+            echo "Rust validation did not succeed: $RUST_RESULT"
+            exit 1
+          fi
+          echo "Rust validation passed."
