@@ -15,6 +15,7 @@ Notable changes are recorded here for each release and development milestone.
 ### CI
 
 - Run Rust validation for code changes and pull requests while allowing documentation-only pull requests to use a lightweight scope and whitespace check.
+- Scope rustfmt to the VectorForge package, validate default and no-default feature configurations on Linux and Windows, and bound job runtimes.
 
 ## 0.1.0 — 2026-12-21
 

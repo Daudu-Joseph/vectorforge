@@ -18,6 +18,7 @@ jobs:
   scope:
     name: Change scope
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
@@ -69,6 +70,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -82,19 +84,26 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - name: Format
-        run: cargo fmt --all -- --check
+        run: cargo fmt -p vectorforge -- --check
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
       - name: Build
         run: cargo build --locked
+      - name: No-default-feature clippy
+        run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
+      - name: No-default-feature tests
+        run: cargo test --no-default-features --locked
+      - name: No-default-feature build
+        run: cargo build --no-default-features --locked
 
   ci-result:
     name: CI result
     if: always()
     needs: [scope, rust]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Require applicable validation to succeed
         env:
