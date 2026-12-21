@@ -40,6 +40,7 @@ mod commit;
 mod content;
 pub mod hnsw;
 mod manifest;
+mod merge;
 mod packed;
 mod search;
 mod storage;
@@ -56,6 +57,10 @@ pub use commit::{
 };
 pub use content::{ContentError, ContentId};
 pub use manifest::{IncompatibleManifests, LogicalRecord, Manifest, ManifestChanges, RecordChange};
+pub use merge::{
+    EmbeddingSpaceCompatibility, MergeCompatibility, MergeConflict, MergeConflictKind, MergeEntry,
+    MergeInputs, MergePlan, MergePlanError, MergeResolutionKind, MergeStatistics,
+};
 pub use storage::{FormatError, StorageError};
 pub use store::{ObjectStore, PutBatch, SegmentLocation, VerifiedSegment};
 pub use version::VersionStore;

@@ -17,11 +17,16 @@ Notable changes are recorded here for each release and development milestone.
 - Added independent golden vectors for manifest identity, parent relationships and order, metadata presence, timestamp boundaries, and record encoding.
 - Validated default and no-default feature builds, Clippy, formatting, unit, integration, and documentation tests on Linux and Windows in [PR #12](https://github.com/Daudu-Joseph/vectorforge/pull/12).
 
-### V2.2 - Branches and ancestry (in progress)
+### V2.2 - Branches and ancestry (complete)
 
-- Issues #4 and #5 are closed. PR #14 added persistent named references to immutable CommitIds with store-wide OS locking, expected-old comparison, atomic replacement, and typed durability outcomes.
-- Issue #6 is in progress: commit-addressed dataset access, historical exact search, and deterministic ancestry discovery.
-- Future performance investigations: measure global writer-lock hold duration and repeated target-closure validation before considering any changes.
+- Issues #4–#6 are closed. PR #14 added persistent named references to immutable CommitIds with store-wide OS locking, expected-old comparison, atomic replacement, and typed durability outcomes. PR #15 added detached commit access, historical exact search, and deterministic ancestry discovery.
+- Rollback mutation remains deferred; this milestone does not claim rollback support. Windows parent-directory power-loss durability remains unconfirmed.
+- Future performance investigations: measure global writer-lock hold duration, repeated target-closure validation, and historical commit preparation cost before considering changes.
+
+### V2.3 - Merge and retention foundations (in progress)
+
+- Issue #7 adds deterministic, read-only three-way merge planning by logical ID and ContentId. Resolved merge publication remains Issue #8 scope.
+- CI maintenance for the checkout-action Node.js deprecation warning is tracked separately in Issue #16.
 
 ### CI
 
