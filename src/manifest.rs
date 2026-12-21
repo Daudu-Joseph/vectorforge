@@ -30,6 +30,7 @@ use std::io::Write;
 
 use sha2::{Digest, Sha256};
 
+use crate::commit::ManifestId;
 use crate::content::{ContentError, ContentId};
 use crate::storage::{self, FormatError, MAX_DIMENSION, MAX_PAYLOAD_BYTES, StorageError};
 use crate::{Collection, Error, Metric, ObjectStore};
@@ -241,6 +242,22 @@ impl Manifest {
 
     pub fn records(&self) -> &[LogicalRecord] {
         &self.records
+    }
+
+    /// Identity of these exact V1 manifest bytes, equal to their SHA-256 trailer.
+    pub fn id(&self) -> Result<ManifestId, StorageError> {
+        let mut header = Vec::new();
+        header
+            .try_reserve_exact(HEADER_LEN)
+            .map_err(|_| StorageError::Rejected(Error::Capacity))?;
+        write_header(&mut header, self.dimension, self.metric, self.records.len())?;
+        let mut hasher = Sha256::new();
+        hasher.update(header);
+        for record in &self.records {
+            hasher.update(record.id.to_le_bytes());
+            hasher.update(record.content_id.as_bytes());
+        }
+        Ok(ManifestId::from_bytes(hasher.finalize().into()))
     }
 
     /// Logical bytes of the id and content-id table. This is not a payload size.
