@@ -98,10 +98,24 @@ jobs:
       - name: No-default-feature build
         run: cargo build --no-default-features --locked
 
+  msrv:
+    name: Rust MSRV (1.89)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Rust 1.89
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.89.0
+      - name: Check all targets at the declared MSRV
+        run: cargo check --all-targets --locked
+
   ci-result:
     name: CI result
     if: always()
-    needs: [scope, rust]
+    needs: [scope, rust, msrv]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -110,6 +124,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           RUST_RESULT: ${{ needs.rust.result }}
+          MSRV_RESULT: ${{ needs.msrv.result }}
         shell: bash
         run: |
           set -euo pipefail
@@ -117,12 +132,16 @@ jobs:
             echo "Change-scope and whitespace validation did not succeed."
             exit 1
           fi
-          if [[ "$DOCS_ONLY" == "true" && "$RUST_RESULT" == "skipped" ]]; then
+          if [[ "$DOCS_ONLY" == "true" && "$RUST_RESULT" == "skipped" && "$MSRV_RESULT" == "skipped" ]]; then
             echo "Documentation-only change passed; Rust matrix was not applicable."
             exit 0
           fi
           if [[ "$RUST_RESULT" != "success" ]]; then
             echo "Rust validation did not succeed: $RUST_RESULT"
+            exit 1
+          fi
+          if [[ "$MSRV_RESULT" != "success" ]]; then
+            echo "Rust MSRV validation did not succeed: $MSRV_RESULT"
             exit 1
           fi
           echo "Rust validation passed."

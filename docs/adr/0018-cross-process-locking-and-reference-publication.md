@@ -1,14 +1,14 @@
 # 0018. Cross-process locking and mutable reference publication
 
-**Status:** Proposed after Issue #4 evaluation; maintainer review required before branch-reference implementation.
+**Status:** Accepted for Issue #5 implementation. Issue #4 remains open until the cross-process release/death tests pass on supported CI runners.
 
 ## Context
 
 V2.1 stores immutable commits and has no mutable branch references. A later branch update must serialize cooperating writers, compare the current reference against the caller's expected value, then publish a complete replacement. The lock must be released after process termination, and its file's existence must not represent whether a lock is held.
 
-## Decision proposed for review
+## Decision
 
-Use `std::fs::File::lock` on a persistent, store-wide coordination file for every branch-reference writer. Open the existing file for read and write, creating it if absent without truncation; acquire the OS lock on a newly opened handle and retain that handle for the full compare-and-swap transaction. Never remove or replace the coordination file. Its on-disk presence is only a stable rendezvous path; the operating-system lock is the coordination state.
+Use `std::fs::File::lock` on a persistent, store-wide coordination file for every branch-reference writer. Open the existing file for read and write, creating it if absent without truncation; acquire the OS lock on a newly opened handle and retain that handle for the full compare-and-swap transaction. Never remove or replace the coordination file. Its on-disk presence is only a stable rendezvous path; the operating-system lock is the coordination state. The canonical V1 branch-reference record and filename rules are specified in [`branch-reference-v1.md`](../specs/branch-reference-v1.md).
 
 `File::lock` is stable from Rust 1.89. Its current Unix implementation uses `flock`; its Windows implementation uses `LockFileEx`. The operating system releases the lock when the owning handle closes, including process termination. The lock is advisory or mandatory according to platform behavior and coordinates only writers that follow the VectorForge protocol. Open a distinct handle for each transaction; do not clone a held handle or acquire the same lock twice through one handle. If the project adopts this API, its supported Rust version must be documented as 1.89 or newer.
 
