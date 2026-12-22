@@ -59,7 +59,8 @@ pub use content::{ContentError, ContentId};
 pub use manifest::{IncompatibleManifests, LogicalRecord, Manifest, ManifestChanges, RecordChange};
 pub use merge::{
     EmbeddingSpaceCompatibility, MergeCompatibility, MergeConflict, MergeConflictKind, MergeEntry,
-    MergeInputs, MergePlan, MergePlanError, MergeResolutionKind, MergeStatistics,
+    MergeInputs, MergePlan, MergePlanError, MergePublicationError, MergePublicationOutcome,
+    MergeResolution, MergeResolutionChoice, MergeResolutionKind, MergeStatistics,
 };
 pub use storage::{FormatError, StorageError};
 pub use store::{ObjectStore, PutBatch, SegmentLocation, VerifiedSegment};

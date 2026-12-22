@@ -14,9 +14,13 @@
 
 //! Deterministic read-only planning for three-way manifest merges.
 
+use std::collections::HashMap;
 use std::fmt;
 
-use crate::{CommitError, CommitId, CommitStore, ContentId, Manifest, Metric};
+use crate::{
+    BranchError, CommitError, CommitId, CommitStore, ContentId, LogicalRecord, Manifest, Metric,
+    StorageError,
+};
 
 /// Which input heads a plan is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +253,238 @@ impl MergePlan {
             Err(MergePlanError::StalePlanInputs)
         }
     }
+}
+
+/// A caller-selected outcome for one exact conflict in one exact merge plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeResolution {
+    inputs: MergeInputs,
+    conflict: MergeConflict,
+    choice: MergeResolutionChoice,
+}
+
+impl MergeResolution {
+    /// Bind one explicit choice to the plan's exact immutable inputs and conflict.
+    pub fn new(
+        inputs: MergeInputs,
+        conflict: MergeConflict,
+        choice: MergeResolutionChoice,
+    ) -> Self {
+        Self {
+            inputs,
+            conflict,
+            choice,
+        }
+    }
+
+    pub fn inputs(&self) -> MergeInputs {
+        self.inputs
+    }
+
+    pub fn conflict(&self) -> MergeConflict {
+        self.conflict
+    }
+
+    pub fn choice(&self) -> &MergeResolutionChoice {
+        &self.choice
+    }
+}
+
+/// An explicit logical-record choice for one merge conflict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeResolutionChoice {
+    UseBase,
+    UseTarget,
+    UseSource,
+    Delete,
+    UseContentId(ContentId),
+}
+
+/// The result of publishing a verified merge plan to its target branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergePublicationOutcome {
+    /// Both pinned inputs were already the same commit; nothing was published.
+    AlreadySameHead { commit_id: CommitId },
+    /// The merge commit was published and the target branch advanced.
+    Published {
+        commit_id: CommitId,
+        manifest_id: crate::ManifestId,
+    },
+}
+
+/// Why a resolved merge could not be safely published.
+#[derive(Debug)]
+pub enum MergePublicationError {
+    Plan(MergePlanError),
+    Commit(CommitError),
+    Branch(BranchError),
+    Manifest(StorageError),
+    InvalidPlan,
+    StaleResolutionInputs,
+    MissingResolution(u64),
+    DuplicateResolution(u64),
+    UnexpectedResolution(u64),
+    InvalidResolution(u64),
+    Resource,
+    ManifestPublishedUnconfirmed {
+        manifest_id: crate::ManifestId,
+        source: std::io::Error,
+    },
+    CommitPublishedUnconfirmed {
+        commit_id: CommitId,
+        manifest_id: crate::ManifestId,
+        source: std::io::Error,
+    },
+}
+
+impl fmt::Display for MergePublicationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Plan(error) => write!(formatter, "merge plan failed: {error}"),
+            Self::Commit(error) => write!(formatter, "merge commit failed: {error}"),
+            Self::Branch(error) => write!(formatter, "merge branch update failed: {error}"),
+            Self::Manifest(error) => write!(formatter, "merge manifest failed: {error}"),
+            Self::InvalidPlan => formatter.write_str("supplied merge plan is not authoritative"),
+            Self::StaleResolutionInputs => {
+                formatter.write_str("resolution refers to different merge inputs")
+            }
+            Self::MissingResolution(id) => write!(formatter, "conflict {id} has no resolution"),
+            Self::DuplicateResolution(id) => {
+                write!(formatter, "conflict {id} has more than one resolution")
+            }
+            Self::UnexpectedResolution(id) => {
+                write!(formatter, "resolution does not match conflict {id}")
+            }
+            Self::InvalidResolution(id) => {
+                write!(
+                    formatter,
+                    "resolution for conflict {id} selects an absent value"
+                )
+            }
+            Self::Resource => formatter.write_str("unable to reserve merge publication memory"),
+            Self::ManifestPublishedUnconfirmed { manifest_id, .. } => write!(
+                formatter,
+                "manifest {manifest_id} is visible but directory durability is unconfirmed"
+            ),
+            Self::CommitPublishedUnconfirmed {
+                commit_id,
+                manifest_id,
+                ..
+            } => write!(
+                formatter,
+                "commit {commit_id} for manifest {manifest_id} is visible but durability is unconfirmed"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MergePublicationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Plan(error) => Some(error),
+            Self::Commit(error) => Some(error),
+            Self::Branch(error) => Some(error),
+            Self::Manifest(error) => Some(error),
+            Self::ManifestPublishedUnconfirmed { source, .. }
+            | Self::CommitPublishedUnconfirmed { source, .. } => Some(source),
+            Self::InvalidPlan
+            | Self::StaleResolutionInputs
+            | Self::MissingResolution(_)
+            | Self::DuplicateResolution(_)
+            | Self::UnexpectedResolution(_)
+            | Self::InvalidResolution(_)
+            | Self::Resource => None,
+        }
+    }
+}
+
+pub(crate) fn resolved_manifest(
+    plan: &MergePlan,
+    resolutions: &[MergeResolution],
+) -> Result<Manifest, MergePublicationError> {
+    let mut conflicts_by_id = HashMap::new();
+    conflicts_by_id
+        .try_reserve(plan.conflicts.len())
+        .map_err(|_| MergePublicationError::Resource)?;
+    for conflict in &plan.conflicts {
+        conflicts_by_id.insert(conflict.id, conflict);
+    }
+    let mut by_id = HashMap::new();
+    by_id
+        .try_reserve(resolutions.len())
+        .map_err(|_| MergePublicationError::Resource)?;
+    for resolution in resolutions {
+        if resolution.inputs != plan.inputs {
+            return Err(MergePublicationError::StaleResolutionInputs);
+        }
+        if conflicts_by_id.get(&resolution.conflict.id) != Some(&&resolution.conflict) {
+            return Err(MergePublicationError::UnexpectedResolution(
+                resolution.conflict.id,
+            ));
+        }
+        if by_id.insert(resolution.conflict.id, resolution).is_some() {
+            return Err(MergePublicationError::DuplicateResolution(
+                resolution.conflict.id,
+            ));
+        }
+    }
+
+    let capacity = plan
+        .entries
+        .len()
+        .checked_add(plan.conflicts.len())
+        .ok_or(MergePublicationError::Resource)?;
+    let mut records = Vec::new();
+    records
+        .try_reserve_exact(capacity)
+        .map_err(|_| MergePublicationError::Resource)?;
+    for entry in &plan.entries {
+        if let Some(content_id) = entry.result {
+            records.push(LogicalRecord {
+                id: entry.id,
+                content_id,
+            });
+        }
+    }
+    for conflict in &plan.conflicts {
+        let resolution = by_id
+            .remove(&conflict.id)
+            .ok_or(MergePublicationError::MissingResolution(conflict.id))?;
+        if resolution.conflict != *conflict {
+            return Err(MergePublicationError::UnexpectedResolution(conflict.id));
+        }
+        let selected = match &resolution.choice {
+            MergeResolutionChoice::UseBase => conflict.base,
+            MergeResolutionChoice::UseTarget => conflict.target,
+            MergeResolutionChoice::UseSource => conflict.source,
+            MergeResolutionChoice::Delete => None,
+            MergeResolutionChoice::UseContentId(content_id) => Some(*content_id),
+        };
+        if matches!(&resolution.choice, MergeResolutionChoice::UseBase) && conflict.base.is_none()
+            || matches!(&resolution.choice, MergeResolutionChoice::UseTarget)
+                && conflict.target.is_none()
+            || matches!(&resolution.choice, MergeResolutionChoice::UseSource)
+                && conflict.source.is_none()
+        {
+            return Err(MergePublicationError::InvalidResolution(conflict.id));
+        }
+        if let Some(content_id) = selected {
+            records.push(LogicalRecord {
+                id: conflict.id,
+                content_id,
+            });
+        }
+    }
+    if let Some((id, _)) = by_id.into_iter().next() {
+        return Err(MergePublicationError::UnexpectedResolution(id));
+    }
+    records.sort_unstable_by_key(|record| record.id);
+    Manifest::try_from_records(
+        plan.compatibility.dimension,
+        plan.compatibility.metric,
+        records,
+    )
+    .map_err(MergePublicationError::Manifest)
 }
 
 /// Why a read-only merge plan could not be produced or validated.
@@ -676,5 +912,74 @@ mod tests {
             manifest_compatibility(&base, &cosine, &same, [None; 3]),
             Err(MergePlanError::IncompatibleSnapshots { .. })
         ));
+    }
+
+    #[test]
+    fn publication_rejects_a_tampered_plan_before_writing() {
+        use crate::{BranchName, BranchStore, Commit, LogicalRecord, VersionStore};
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!(
+            "vectorforge-tampered-merge-plan-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("scratch");
+        let mut versions = VersionStore::open(&root, 1).expect("versions");
+        let left = [1.0];
+        let right = [2.0];
+        versions
+            .objects_mut()
+            .put_batch(&[&left, &right])
+            .expect("objects");
+        let left_id = ContentId::from_components(&left).expect("left");
+        let right_id = ContentId::from_components(&right).expect("right");
+        let publish = |name: &str, rows: Vec<LogicalRecord>, parents: Vec<CommitId>| {
+            let manifest = Manifest::try_from_records(1, Metric::Dot, rows).expect("manifest");
+            versions.publish_version(name, &manifest).expect("version");
+            let commit = Commit::new(
+                manifest.id().expect("manifest ID"),
+                parents,
+                None,
+                None,
+                None,
+            )
+            .expect("commit");
+            CommitStore::open(&versions)
+                .expect("commit store")
+                .publish(&commit)
+                .expect("commit publication")
+        };
+        let base = publish("base", Vec::new(), Vec::new());
+        let target = publish(
+            "target",
+            vec![LogicalRecord {
+                id: 1,
+                content_id: left_id,
+            }],
+            vec![base],
+        );
+        let source = publish(
+            "source",
+            vec![LogicalRecord {
+                id: 2,
+                content_id: right_id,
+            }],
+            vec![base],
+        );
+        let branches = BranchStore::open(&versions).expect("branches");
+        let name = BranchName::new("main").expect("branch");
+        branches
+            .create_branch(name.clone(), target)
+            .expect("create branch");
+        let commits = CommitStore::open(&versions).expect("commits");
+        let mut plan = commits.plan_merge(target, source).expect("plan");
+        plan.statistics.additions += 1;
+        assert!(matches!(
+            branches.publish_merge(&name, &plan, &[]),
+            Err(MergePublicationError::InvalidPlan)
+        ));
+        assert_eq!(branches.get_branch(&name).expect("unchanged head"), target);
+        assert!(root.join("manifests").read_dir().is_err());
     }
 }
