@@ -82,6 +82,8 @@ pub enum FormatError {
     Collision,
     /// A stored content identifier does not match the payload beside it.
     Integrity,
+    /// An ID-addressed manifest does not match the identity in its filename.
+    Identity,
     /// A logical record named an object ordinal that is not in the table.
     Reference,
     /// Published segment numbers are not exactly `1..=n`.
@@ -613,7 +615,7 @@ fn discard_temporary(temporary: &Path, cause: StorageError) -> StorageError {
 /// the process. Closing stdin would let `save` continue, so the parent keeps
 /// the pipe open until `Child::kill`.
 #[cfg(test)]
-fn pause_for_kill(stage: &str) {
+pub(crate) fn pause_for_kill(stage: &str) {
     if std::env::var("VECTORFORGE_CRASH_STAGE").ok().as_deref() != Some(stage) {
         return;
     }

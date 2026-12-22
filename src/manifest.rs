@@ -43,6 +43,8 @@ const RECORD_LEN: u64 = 40;
 const DIGEST_LEN: usize = 32;
 /// Most logical records one manifest may name. This is not a format field.
 pub const MAX_MANIFEST_RECORDS: u64 = 1_048_576;
+pub(crate) const MAX_ENCODED_LEN: usize =
+    HEADER_LEN + MAX_MANIFEST_RECORDS as usize * RECORD_LEN as usize + DIGEST_LEN;
 
 /// One logical id and the content id of its vector. The id is not a location.
 #[derive(Clone, Copy, PartialEq, Eq)]

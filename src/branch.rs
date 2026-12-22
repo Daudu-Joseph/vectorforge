@@ -11,7 +11,10 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-use crate::commit::{CommitError, CommitId, CommitStore};
+use crate::commit::{Commit, CommitError, CommitId, CommitStore};
+use crate::merge::{
+    MergePlan, MergePublicationError, MergePublicationOutcome, MergeResolution, resolved_manifest,
+};
 use crate::storage::{self, StorageError};
 use crate::version::VersionStore;
 
@@ -317,6 +320,101 @@ impl<'a> BranchStore<'a> {
         new_commit: CommitId,
     ) -> Result<(), BranchError> {
         let _writer = self.acquire_writer_lock()?;
+        self.advance_branch_locked(name, expected_old, new_commit)
+    }
+
+    /// Publish a merge plan while holding the store-wide writer lock from the
+    /// authoritative target-head check through reference publication.
+    ///
+    /// The source is pinned by the immutable CommitId in `plan`. Caller-supplied
+    /// plans and resolutions are revalidated under the lock. Payload verification
+    /// and immutable writes occur while locked to preserve the transaction boundary.
+    pub fn publish_merge(
+        &self,
+        target_branch: &BranchName,
+        plan: &MergePlan,
+        resolutions: &[MergeResolution],
+    ) -> Result<MergePublicationOutcome, MergePublicationError> {
+        let _writer = self
+            .acquire_writer_lock()
+            .map_err(MergePublicationError::Branch)?;
+        let inputs = plan.inputs();
+        let actual = self
+            .read_reference(target_branch)
+            .map_err(MergePublicationError::Branch)?;
+        if actual != inputs.target() {
+            return Err(MergePublicationError::Branch(BranchError::StaleReference {
+                name: target_branch.clone(),
+                expected: inputs.target(),
+                actual,
+            }));
+        }
+        self.validate_target(actual)
+            .map_err(MergePublicationError::Branch)?;
+
+        let authoritative = self
+            .commits
+            .plan_merge(inputs.target(), inputs.source())
+            .map_err(MergePublicationError::Plan)?;
+        if authoritative != *plan {
+            return Err(MergePublicationError::InvalidPlan);
+        }
+        if inputs.target() == inputs.source() {
+            if let Some(resolution) = resolutions.first() {
+                return Err(MergePublicationError::UnexpectedResolution(
+                    resolution.conflict().id(),
+                ));
+            }
+            return Ok(MergePublicationOutcome::AlreadySameHead { commit_id: actual });
+        }
+
+        let manifest = resolved_manifest(&authoritative, resolutions)?;
+        let manifest_id = match self.commits.publish_manifest(&manifest) {
+            Ok(id) => id,
+            Err(CommitError::Storage(StorageError::PublishedUnconfirmed { source })) => {
+                return Err(MergePublicationError::ManifestPublishedUnconfirmed {
+                    manifest_id: manifest.id().map_err(MergePublicationError::Manifest)?,
+                    source,
+                });
+            }
+            Err(CommitError::Storage(error)) => return Err(MergePublicationError::Manifest(error)),
+            Err(error) => return Err(MergePublicationError::Commit(error)),
+        };
+        let merge_commit = Commit::new(
+            manifest_id,
+            vec![inputs.target(), inputs.source()],
+            None,
+            None,
+            None,
+        )
+        .map_err(MergePublicationError::Commit)?;
+        let commit_id = match self.commits.publish(&merge_commit) {
+            Ok(id) => id,
+            Err(CommitError::Storage(StorageError::PublishedUnconfirmed { source })) => {
+                return Err(MergePublicationError::CommitPublishedUnconfirmed {
+                    commit_id: merge_commit.id().map_err(MergePublicationError::Commit)?,
+                    manifest_id,
+                    source,
+                });
+            }
+            Err(error) => return Err(MergePublicationError::Commit(error)),
+        };
+        #[cfg(test)]
+        storage::pause_for_kill("after-merge-commit");
+        self.advance_branch_locked(target_branch, inputs.target(), commit_id)
+            .map_err(MergePublicationError::Branch)?;
+        Ok(MergePublicationOutcome::Published {
+            commit_id,
+            manifest_id,
+        })
+    }
+
+    fn advance_branch_locked(
+        &self,
+        name: &BranchName,
+        expected_old: CommitId,
+        new_commit: CommitId,
+    ) -> Result<(), BranchError> {
         let actual = self.read_reference(name)?;
         self.validate_target(actual)?;
         if actual != expected_old {
@@ -699,5 +797,152 @@ mod tests {
             *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).expect("commit hex");
         }
         CommitId::from_bytes(bytes)
+    }
+
+    fn merge_fixture(label: &str) -> (PathBuf, VersionStore, BranchName, CommitId, CommitId) {
+        let root = scratch(label);
+        fs::create_dir_all(&root).expect("scratch");
+        let mut versions = VersionStore::open(&root, 1).expect("versions");
+        versions
+            .objects_mut()
+            .put_batch(&[&[1.0], &[2.0]])
+            .expect("payloads");
+        let a = ContentId::from_components(&[1.0]).expect("a");
+        let b = ContentId::from_components(&[2.0]).expect("b");
+        let publish = |name: &str, rows: Vec<LogicalRecord>, parents: Vec<CommitId>| {
+            let manifest = Manifest::try_from_records(1, Metric::Dot, rows).expect("manifest");
+            versions.publish_version(name, &manifest).expect("version");
+            let commit = Commit::new(
+                manifest.id().expect("manifest ID"),
+                parents,
+                None,
+                None,
+                None,
+            )
+            .expect("commit");
+            CommitStore::open(&versions)
+                .expect("commit store")
+                .publish(&commit)
+                .expect("published commit")
+        };
+        let base = publish("base", Vec::new(), Vec::new());
+        let target = publish(
+            "target",
+            vec![LogicalRecord {
+                id: 1,
+                content_id: a,
+            }],
+            vec![base],
+        );
+        let source = publish(
+            "source",
+            vec![LogicalRecord {
+                id: 2,
+                content_id: b,
+            }],
+            vec![base],
+        );
+        let name = BranchName::new("main").expect("branch name");
+        BranchStore::open(&versions)
+            .expect("branch store")
+            .create_branch(name.clone(), target)
+            .expect("target branch");
+        (root, versions, name, target, source)
+    }
+
+    #[test]
+    fn merge_publication_failures_leave_records_at_the_documented_boundary() {
+        use crate::storage;
+
+        // Before immutable file creation: no manifest or merge commit exists.
+        let (root, versions, name, target, source) = merge_fixture("merge-before-create");
+        let branches = BranchStore::open(&versions).expect("branches");
+        let commits = CommitStore::open(&versions).expect("commits");
+        let plan = commits.plan_merge(target, source).expect("plan");
+        storage::fail_before_immutable_create();
+        let result = branches.publish_merge(&name, &plan, &[]);
+        storage::clear_publish_fault();
+        assert!(matches!(result, Err(MergePublicationError::Manifest(_))));
+        assert_eq!(
+            fs::read_dir(root.join("manifests"))
+                .expect("namespace")
+                .count(),
+            0
+        );
+        assert_eq!(branches.get_branch(&name).expect("old head"), target);
+
+        // Failure after temporary-file sync but before the immutable link publishes no manifest.
+        let (root, versions, name, target, source) = merge_fixture("merge-after-sync");
+        let branches = BranchStore::open(&versions).expect("branches");
+        let commits = CommitStore::open(&versions).expect("commits");
+        let plan = commits.plan_merge(target, source).expect("plan");
+        storage::fail_after_immutable_sync();
+        let result = branches.publish_merge(&name, &plan, &[]);
+        storage::clear_publish_fault();
+        assert!(matches!(result, Err(MergePublicationError::Manifest(_))));
+        assert_eq!(
+            fs::read_dir(root.join("manifests"))
+                .expect("namespace")
+                .count(),
+            0
+        );
+        assert_eq!(branches.get_branch(&name).expect("old head"), target);
+
+        // After manifest hard-link publication: manifest exists, commit does not.
+        let (_root, versions, name, target, source) = merge_fixture("merge-after-manifest");
+        let branches = BranchStore::open(&versions).expect("branches");
+        let commits = CommitStore::open(&versions).expect("commits");
+        let plan = commits.plan_merge(target, source).expect("plan");
+        storage::arm_after_immutable_link();
+        let result = branches.publish_merge(&name, &plan, &[]);
+        storage::clear_publish_fault();
+        let Err(MergePublicationError::ManifestPublishedUnconfirmed { manifest_id, .. }) = result
+        else {
+            panic!("expected visible manifest with unconfirmed directory sync")
+        };
+        assert!(versions.get_manifest_by_id(manifest_id).is_ok());
+        assert_eq!(branches.get_branch(&name).expect("old head"), target);
+
+        // Failure before branch replacement leaves the new immutable commit unreachable.
+        let (_root, versions, name, target, source) = merge_fixture("merge-before-ref");
+        let branches = BranchStore::open(&versions).expect("branches");
+        let commits = CommitStore::open(&versions).expect("commits");
+        let plan = commits.plan_merge(target, source).expect("plan");
+        storage::fail_before_replace();
+        let result = branches.publish_merge(&name, &plan, &[]);
+        storage::clear_publish_fault();
+        assert!(matches!(
+            result,
+            Err(MergePublicationError::Branch(BranchError::Publication(_)))
+        ));
+        assert_eq!(branches.get_branch(&name).expect("old head"), target);
+        assert_eq!(
+            commits
+                .reachable_history(target)
+                .expect("old history")
+                .len(),
+            2
+        );
+
+        // After branch replacement, report durability uncertainty and leave the visible head.
+        let (_root, versions, name, target, source) = merge_fixture("merge-after-ref");
+        let branches = BranchStore::open(&versions).expect("branches");
+        let commits = CommitStore::open(&versions).expect("commits");
+        let plan = commits.plan_merge(target, source).expect("plan");
+        storage::fail_after_replace();
+        let result = branches.publish_merge(&name, &plan, &[]);
+        storage::clear_publish_fault();
+        assert!(matches!(
+            result,
+            Err(MergePublicationError::Branch(
+                BranchError::PublishedUnconfirmed { .. }
+            ))
+        ));
+        let visible = branches.get_branch(&name).expect("visible merge head");
+        assert_ne!(visible, target);
+        assert_eq!(
+            commits.get(visible).expect("merge commit").parents(),
+            &[target, source]
+        );
     }
 }
