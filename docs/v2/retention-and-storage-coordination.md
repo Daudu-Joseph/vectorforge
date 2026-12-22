@@ -54,11 +54,25 @@ Recommended for further protocol design, not yet accepted for implementation:
 
 This model avoids an exclusive lock for ordinary queries: readers hold a shared gate; publishers hold a shared gate plus the exclusive writer lock. It still serializes publishers and a maintenance operation blocks all cooperating reads/writes for its full duration. Lock hold times need measurement before a production API decision.
 
+Guard ownership would be explicit. Public persistent operations acquire the guard they need at their outer boundary. Composite operations such as merge, commit publication, or a maintenance transaction call private guarded helpers rather than calling another public method that would reacquire the same lock. No operation upgrades a shared gate to exclusive or recursively takes either lock. A failure unwinds RAII guards; process termination closes handles and releases OS lock ownership on the tested local filesystems. A lock acquisition error must remain distinguishable from a storage read or publication error.
+
+The proposed order is maintenance gate, then writer lock. Readers take only the shared maintenance gate. Writers take shared maintenance and then exclusive writer ownership. Maintenance takes exclusive maintenance ownership and does not then acquire writer ownership: exclusive maintenance already excludes cooperating publishers. This avoids a lock-order cycle. The standard-library API does not promise fairness, so writer starvation under a continuous reader stream and exclusive-maintenance starvation remain unresolved. A production design must either establish a supported fairness property or define bounded admission/quiescence behavior without unsafe lock upgrades.
+
 `std::fs::File` locking currently maps to `flock` on Unix and `LockFileEx` on Windows. The locks are cooperative/advisory on some platforms; direct filesystem operations that ignore the protocol remain outside the guarantee. The Rust API documents process-handle lifetime release and platform-specific interactions. Local Unix and Windows CI evidence is not proof for NFS, SMB, FUSE, cloud-synced directories, or other filesystems; those must be unsupported until separately tested.
 
-### Epochs or immutable storage generations
+### Stale ObjectStore location-map alternatives
 
-An epoch can detect stale in-memory maps and bind plans to a store generation, but it does not alone keep old files alive for a reader. A reader lease or shared maintenance gate is still needed. Generation metadata can be atomically published, but cross-process cache invalidation and old-generation retirement remain part of the protocol.
+Every `ObjectStore` handle currently builds its ContentId-to-segment map at open. A writer lock alone does not fix this: after waiting for another writer, a handle may still choose an old next segment number or fail to find a payload published by that writer. Future compaction also relocates payloads while old handles retain prior locations. Candidate approaches have different costs:
+
+| Approach | Correctness and complexity | Memory, refresh cost, and interruption behavior |
+| --- | --- | --- |
+| Refresh at transaction boundaries | A writer refreshes after obtaining the writer lock, before duplicate checks, sequence selection, or append. Persistent readers also need a coherent refresh while holding shared maintenance protection. This is the smallest format change, but every relevant operation must use the boundary. | Re-scans segment metadata and payload records; can be expensive and lengthens lock holds. A crash during refresh changes no authoritative data. It does not by itself solve old-reader locations after segment replacement. |
+| Persistent generation identifier | A published generation lets a handle detect that its map is stale and lets a plan bind to a precise store state. Readers still need a lease/gate while using the chosen generation. | Small per-handle state, but adds an on-disk format and publication/recovery ordering. Older binaries ignore the identifier, so it cannot exclude them. No format is approved. |
+| Immutable location-map snapshots | Readers use a stable snapshot while a writer publishes a replacement snapshot. This can reduce repeated scans and clarify one-process visibility. | Requires snapshot persistence or rebuilding and an atomic cross-process selection mechanism; retained snapshots consume memory/disk. It still needs process-lifetime protection before old segments can be retired. |
+| Explicit handle invalidation | A caller is told to discard/reopen a handle after publication or maintenance. | Simple semantics for controlled callers, but cannot notify independent processes and is easy to violate. Reopen is a safe refresh boundary only when no dependent operation is in flight. |
+| Reopen after offline maintenance | All handles and processes are stopped, maintenance rewrites/rebuilds, then clients reopen. | No live cache-coherence protocol is needed, but it requires operator-enforced exclusive access and outage. It is the most defensible initial boundary if legacy exclusion cannot be proved. |
+
+The proposal is to refresh writer maps after acquiring writer ownership and to require a coherent reader view under the maintenance gate. This remains incomplete until the map refresh can identify the authoritative segment set and the lock hold cost is measured. A persistent generation format is not introduced by this research.
 
 ### Explicit maintenance mode
 
@@ -68,13 +82,13 @@ An offline operation with exclusive maintenance ownership is the simplest initia
 
 | Reader class | Dependency during lifetime | Protection implication |
 | --- | --- | --- |
-| Owned `Collection` returned from V1 or commit preparation | None after successful materialization. | No persistent lease needed after return; temporary read/materialization must hold a shared gate. |
-| Owned `Manifest`, `Commit`, ancestry vectors | Metadata values are in memory, but later resolution may touch other records. | Protect each complete resolve operation, or expose an explicit read guard across a multi-step workflow. |
-| Open `ObjectStore` / `VersionStore` handle | Retains a location map; reads later open segment paths. | Must refresh on generation change and hold a shared gate while using locations and reading. A Rust borrow alone is process-local, not cross-process protection. |
-| `read_payloads` / `VerifiedSegment` call | Files are needed during the call; VerifiedSegment owns verified bytes after return. | Shared gate through open/read/verification; then the returned vectors/bytes are independent. |
-| Commit-addressed exact search | Repeated `search_commit` calls reread storage; prepared commit returns an owned snapshot. | Protect each read; recommend preparation for repeated use, without changing search semantics. |
-| Versioned accelerated search | VFCI data and membership may be in memory, but candidate reranking reads canonical payloads from ObjectStore. | Shared gate for the full canonical payload retrieval; validate the ContentId after lookup. |
-| Independent compressed index + owned Collection | Both index and collection are in memory during search; VFCI file is only needed to open. | No canonical file lease after successful open/materialization. External VFCI deletion remains outside repository ownership. |
+| Owned `Collection` returned from V1 or commit preparation | None after successful materialization. | Protection starts before the first persistent dependency is read and ends after all vectors are owned and validation succeeds. Later search needs no persistent guard. |
+| Owned `Manifest`, `Commit`, ancestry vectors | Values are in memory, but resolving a manifest or payload later touches storage. | Protect the complete resolution operation. A multi-step caller workflow needs one explicit read guard if it requires a consistent cross-record view. |
+| Open `ObjectStore` / `VersionStore` handle | Retains a location map; later calls reopen segment paths. | A handle alone is not a reader lease. Refresh at the chosen transaction boundary and hold protection from before map use through the final dependent file read. Rust borrowing is process-local only. |
+| `read_payloads` / `VerifiedSegment` call | Files are needed during the call; returned vectors/verified bytes are owned. | Shared protection through open, read, and verification; release when the owned result is complete. |
+| Commit-addressed exact search | `search_commit` rereads storage each call; prepared commit returns an owned snapshot. | Protect each full prepare/read. After preparation succeeds, repeated exact searches are independent of persistent storage. |
+| Versioned accelerated search | VFCI data and membership may be in memory, but reranking reads canonical payloads later. | Shared protection from before candidate payload lookup through completion of canonical reads and ContentId checks. |
+| Independent compressed index + owned `Collection` | Both are in memory during search; VFCI file is only needed to open. | No persistent canonical-storage guard after successful open/materialization. External VFCI lifecycle remains caller-managed. |
 
 Time-based lease files are not recommended: a paused process cannot be distinguished safely from a dead process using a timeout alone. OS-held shared locks or explicit offline maintenance ownership provide process-death release without guessing based on clocks. Windows open-handle semantics must be tested against actual publication/replacement code before claiming old-file retirement behavior.
 
@@ -89,7 +103,19 @@ No prior `ReachabilityReport` is sufficient for deletion. A future transaction m
 5. Revalidate the plan while the exclusive gate remains held. A root, file identity, generation, or integrity mismatch aborts before mutation.
 6. Keep the gate held until any future publication/retirement outcome is known and recovery can identify an authoritative state. Process interruption must prefer leaks over loss.
 
-This proposal is deliberately conservative and may make maintenance long-running. A later design can evaluate generation-based online maintenance only after reader lifetime, cache refresh, and cross-process race proofs are complete.
+This proposal is deliberately conservative and may make maintenance long-running. A complete future transaction is:
+
+1. Establish supported-filesystem and coordination-format preconditions. Require operator-enforced exclusive access if older or non-cooperating binaries cannot be excluded; a new marker alone cannot stop them.
+2. Acquire the exclusive maintenance gate. This blocks new cooperating readers and publishers and waits for existing guarded operations to finish. Do not claim safety if legacy processes remain active.
+3. Refresh authoritative state only after exclusive ownership: enumerate all supported roots, manifests, commits, payload segments, explicit pins, and registered derived dependencies. Validate their checksums, closure, and relationships.
+4. Produce a deterministic dry-run plan bound to store identity, exact root/pin digest, generation or inventory identity, candidate paths, and file identities. Unreachable status alone is not authority to delete: every candidate must be covered by an explicit retention rule and authorization.
+5. Revalidate the plan under the same exclusive gate immediately before mutation. Abort before mutation if roots, pins, generation, file identities, or integrity results differ.
+6. Write replacement segments to unique sibling temporary files, synchronize them according to the documented platform contract, and verify/reopen every record and segment digest. Keep old files intact.
+7. Publish the new active-segment inventory atomically only after replacements validate. This metadata does not exist today and requires a separately approved format and backward-compatibility plan. If publication outcome is ambiguous, retain both generations and recover by validating the authoritative inventory.
+8. Keep the gate through publication and recovery classification. A process crash should prefer leaked old files to lost canonical data. Distinguish process-crash recovery from power-loss guarantees; do not claim universal durability.
+9. Retire old files only after the new inventory is authoritative and all dependent readers are excluded. If reader exclusion or legacy-process absence cannot be proved, do not retire them.
+
+A later design can evaluate generation-based online maintenance only after reader lifetime, cache refresh, and cross-process race proofs are complete.
 
 ## Segment compaction proposal
 
@@ -111,7 +137,7 @@ Both preserve the existing segment format. They require new metadata and an upgr
 | Branch advancement during V2.4A report | Report locks branch snapshot when possible and rechecks roots; it can return stale-root error. | Exclusive maintenance must prevent new root changes through reclamation. |
 | V1 named version publishes during report | Not coordinated with branch lock; final root recheck detects a visible name change in ordinary cases, but does not establish an atomic snapshot. | Include all V1 publishers in coordination. |
 | Direct payload reader and future compaction | No reader guard; handle map can reference old files. | Shared reader gate or generation lease held until bytes are owned. |
-| Process terminates while holding a std file lock | OS releases lock when handles close/process exits, according to platform API. | Validate with process tests on each supported OS and filesystem. |
+| Process terminates while holding a std file lock | Linux and Windows public CI harnesses exercise shared/exclusive acquisition and child-process termination on hosted local filesystems. | Observed process-release behavior is scoped to those runner/filesystem combinations. It does not prove network filesystem semantics or power-loss durability. |
 | Process terminates during immutable publication | Temp/orphan state may remain; V2.4A does not delete it. | Startup recovery classifies only after authoritative state; prefer leak over loss. |
 | Process terminates during proposed compaction | No compaction exists. | Recovery matrix for temp segments, generation record before/after publication, and old file retirement. |
 | Detached commit is read by another process | Commit is not a root unless branch ancestry or V1 name protects it; no leases/pins are persisted. | Explicit pins or process-lifetime reader protection before retention decisions. |
