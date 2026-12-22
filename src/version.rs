@@ -36,11 +36,12 @@
 //! that directory entries survived a power loss. One writer and a trusted
 //! directory are assumed. A killed process is not a power cut.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::commit::ManifestId;
-use crate::manifest::Manifest;
+use crate::manifest::{MAX_ENCODED_LEN, Manifest};
 use crate::storage::{self, FormatError, StorageError};
 use crate::{Collection, Hit, ObjectStore};
 
@@ -50,6 +51,7 @@ const MAX_NAME_LEN: usize = 64;
 pub struct VersionStore {
     root: PathBuf,
     versions: PathBuf,
+    manifests: PathBuf,
     objects: ObjectStore,
 }
 
@@ -59,6 +61,7 @@ impl VersionStore {
         let root = directory.as_ref().to_path_buf();
         let objects = ObjectStore::open(&root, dimension)?;
         let versions = root.join("versions");
+        let manifests = root.join("manifests");
         match fs::metadata(&versions) {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
@@ -75,6 +78,7 @@ impl VersionStore {
         Ok(Self {
             root,
             versions,
+            manifests,
             objects,
         })
     }
@@ -91,7 +95,112 @@ impl VersionStore {
         &self.root
     }
 
+    /// Find one immutable manifest by identity.
+    ///
+    /// The ID-addressed namespace is checked first with one bounded file read.
+    /// If that exact path is absent, existing named V1 versions are scanned in
+    /// O(V) file opens and manifest decodes. A present but invalid direct record
+    /// is reported as corrupt and never concealed by a legacy named copy.
+    pub fn get_manifest_by_id(&self, id: ManifestId) -> Result<Manifest, StorageError> {
+        match read_id_manifest(&self.manifests, id) {
+            Ok(manifest) => return Ok(manifest),
+            Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        for name in self.list_versions()? {
+            let manifest = self.get_manifest(&name)?;
+            if manifest.id()? == id {
+                return Ok(manifest);
+            }
+        }
+        Err(StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "manifest identity is not published",
+        )))
+    }
+
     pub(crate) fn find_manifest_by_id(&self, id: ManifestId) -> Result<Manifest, StorageError> {
+        self.get_manifest_by_id(id)
+    }
+
+    /// Publish or reuse an immutable manifest under its content identity.
+    ///
+    /// Existing V1 named manifests with identical bytes are reused. New
+    /// metadata is stored at `manifests/m-{ManifestId}.vfml`; canonical vector
+    /// payloads remain in the object store and are not copied. Payload closure
+    /// is verified before publication. A corrupt or identity-mismatched record
+    /// at the requested path is an error, not an overwrite opportunity.
+    pub fn publish_manifest(&self, manifest: &Manifest) -> Result<ManifestId, StorageError> {
+        manifest.resolve(&self.objects)?;
+        self.publish_manifest_validated(manifest)
+    }
+
+    pub(crate) fn publish_manifest_validated(
+        &self,
+        manifest: &Manifest,
+    ) -> Result<ManifestId, StorageError> {
+        let id = manifest.id()?;
+        let bytes = encode_manifest(manifest)?;
+
+        match read_id_manifest(&self.manifests, id) {
+            Ok(existing) => {
+                if encode_manifest(&existing)? != bytes {
+                    return Err(StorageError::Format(FormatError::Identity));
+                }
+                storage::sync_directory(&self.manifests)?;
+                return Ok(id);
+            }
+            Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        match self.find_legacy_manifest_by_id(id) {
+            Ok(existing) => {
+                if encode_manifest(&existing)? != bytes {
+                    return Err(StorageError::Format(FormatError::Identity));
+                }
+                return Ok(id);
+            }
+            Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        match fs::create_dir(&self.manifests) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let metadata = fs::metadata(&self.manifests)?;
+                if !metadata.is_dir() {
+                    return Err(StorageError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "manifests path is not a directory",
+                    )));
+                }
+            }
+            Err(error) => return Err(StorageError::Io(error)),
+        }
+        // Another publisher may have created the directory but not yet synced
+        // the store root. Every publisher confirms the parent entry before use.
+        storage::sync_directory(&self.root)?;
+
+        let destination = manifest_path(&self.manifests, id);
+        match storage::publish_immutable_file(&destination, |writer| {
+            writer.write_all(&bytes)?;
+            Ok(())
+        }) {
+            Ok(()) => Ok(id),
+            Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let existing = read_id_manifest(&self.manifests, id)?;
+                if encode_manifest(&existing)? != bytes {
+                    return Err(StorageError::Format(FormatError::Identity));
+                }
+                storage::sync_directory(&self.manifests)?;
+                Ok(id)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn find_legacy_manifest_by_id(&self, id: ManifestId) -> Result<Manifest, StorageError> {
         for name in self.list_versions()? {
             let manifest = self.get_manifest(&name)?;
             if manifest.id()? == id {
@@ -243,6 +352,54 @@ fn parse_version_file(file_name: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn manifest_path(directory: &Path, id: ManifestId) -> PathBuf {
+    directory.join(format!("m-{id}.vfml"))
+}
+
+fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, StorageError> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(manifest.encoded_len())
+        .map_err(|_| StorageError::Rejected(crate::Error::Capacity))?;
+    manifest.encode(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_id_manifest(directory: &Path, id: ManifestId) -> Result<Manifest, StorageError> {
+    let path = manifest_path(directory, id);
+    let path_metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) => return Err(StorageError::Io(error)),
+    };
+    if !path_metadata.file_type().is_file() {
+        return Err(StorageError::Format(FormatError::Identity));
+    }
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(StorageError::Format(FormatError::Identity));
+    }
+    if metadata.len() > MAX_ENCODED_LEN as u64 {
+        return Err(StorageError::Format(FormatError::Limit));
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(metadata.len() as usize)
+        .map_err(|_| StorageError::Rejected(crate::Error::Capacity))?;
+    let maximum_read = (MAX_ENCODED_LEN as u64)
+        .checked_add(1)
+        .ok_or(StorageError::Format(FormatError::Integer))?;
+    file.take(maximum_read).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_ENCODED_LEN {
+        return Err(StorageError::Format(FormatError::Limit));
+    }
+    let manifest = Manifest::decode(&bytes)?;
+    if manifest.id()? != id {
+        return Err(StorageError::Format(FormatError::Identity));
+    }
+    Ok(manifest)
 }
 
 #[cfg(test)]

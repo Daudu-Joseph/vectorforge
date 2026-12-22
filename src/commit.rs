@@ -405,6 +405,14 @@ impl<'a> CommitStore<'a> {
         })
     }
 
+    /// Publish or reuse an immutable V1 manifest by `ManifestId`.
+    pub fn publish_manifest(&self, manifest: &crate::Manifest) -> Result<ManifestId, CommitError> {
+        self.resolve_manifest(manifest)?;
+        self.versions
+            .publish_manifest_validated(manifest)
+            .map_err(CommitError::Storage)
+    }
+
     /// Read and validate one commit file and its content-addressed path.
     pub fn get(&self, id: CommitId) -> Result<Commit, CommitError> {
         let bytes = read_record(&self.path(id))?;
