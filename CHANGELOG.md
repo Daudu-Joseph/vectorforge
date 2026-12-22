@@ -29,10 +29,15 @@ Notable changes are recorded here for each release and development milestone.
 - PR #18 completed explicit merge resolution and publication without copying payloads. The merge commit is `f60c10bc31fa8109ec8d4d523d22d1314cd7b506`; Issue #8 and the V2.3 milestone are closed. Automatic fast-forward remains deferred.
 - CI maintenance for the checkout-action Node.js deprecation warning is tracked separately in Issue #16.
 
-### V2.4A - Reachability and retention foundations (in progress)
+### V2.4A - Reachability and retention foundations (complete)
 
-- Issue #9 adds a bounded, deterministic, read-only reachability report across branch roots, commit ancestry, manifests, canonical payloads, and immutable segments. Unreachable data remains retained; destructive collection and compaction are excluded.
+- PR #19 added the bounded, deterministic, read-only reachability report across branch roots, commit ancestry, manifests, canonical payloads, and immutable segments. It merged at `f2397bc21007c00895583214b5ae2c6ddd0503ac`; Issue #9 is closed. Unreachable data remains retained; destructive collection and compaction are excluded.
 - ADR 0019 records mark-and-inventory, preservation defaults, and the non-atomic consistency contract. Cross-namespace writer and reader coordination remains unresolved before any reclamation design.
+
+### V2.4B - Retention policy and storage coordination (architecture research)
+
+- Issues #20–#22 track retention/coordination, dry-run reclamation planning, and crash-safe compaction design under the open V2.4 milestone.
+- ADR 0020 and `docs/v2/retention-and-storage-coordination.md` are proposed architecture only. No production locks, reader leases, deletion, or segment rewrite are introduced.
 
 ### CI
 

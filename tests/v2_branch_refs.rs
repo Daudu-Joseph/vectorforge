@@ -358,6 +358,52 @@ fn process_death_releases_writer_lock_and_another_process_can_acquire_it() {
 }
 
 #[test]
+fn shared_lock_research_allows_readers_and_releases_after_process_death() {
+    let (root, versions, _) = fixture("shared-lock-research");
+    drop(versions);
+    let lock_path = root.join("maintenance.lock");
+    File::create(&lock_path).expect("create stable maintenance lock file");
+    let ready = root.join("shared-lock-held.ready");
+    let mut child = child_command()
+        .env("VF_BRANCH_CHILD_MODE", "hold-shared-lock")
+        .env("VF_BRANCH_ROOT", &root)
+        .env("VF_BRANCH_NAME", "main")
+        .env("VF_BRANCH_LOCK_PATH", &lock_path)
+        .env("VF_BRANCH_READY", &ready)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn shared lock holder");
+    wait_for_file(&ready, &mut child);
+
+    let shared = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("open shared reader lock");
+    shared.try_lock_shared().expect("coexisting shared lock");
+    drop(shared);
+
+    let exclusive = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("open exclusive probe");
+    assert!(matches!(
+        exclusive.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+
+    child.kill().expect("terminate shared lock holder");
+    let _ = child.wait().expect("reap shared lock holder");
+    assert!(
+        exclusive.try_lock().is_ok(),
+        "shared OS lock was not released after process termination"
+    );
+}
+
+#[test]
 fn readers_observe_complete_old_and_new_records_during_replacement() {
     let (root, versions, ids) = fixture("concurrent-readers");
     let branches = BranchStore::open(&versions).expect("branch store");
@@ -433,6 +479,20 @@ fn branch_process_helper() {
             file.lock().expect("child OS lock");
             let ready = PathBuf::from(std::env::var_os("VF_BRANCH_READY").expect("ready"));
             fs::write(ready, b"locked").expect("child locked marker");
+            let mut byte = [0; 1];
+            let _ = std::io::stdin().read(&mut byte);
+        }
+        "hold-shared-lock" => {
+            let lock_path =
+                PathBuf::from(std::env::var_os("VF_BRANCH_LOCK_PATH").expect("lock path"));
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lock_path)
+                .expect("child shared lock file");
+            file.lock_shared().expect("child shared OS lock");
+            let ready = PathBuf::from(std::env::var_os("VF_BRANCH_READY").expect("ready"));
+            fs::write(ready, b"shared-locked").expect("child shared-lock marker");
             let mut byte = [0; 1];
             let _ = std::io::stdin().read(&mut byte);
         }
