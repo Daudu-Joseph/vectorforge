@@ -34,10 +34,11 @@ Notable changes are recorded here for each release and development milestone.
 - PR #19 added the bounded, deterministic, read-only reachability report across branch roots, commit ancestry, manifests, canonical payloads, and immutable segments. It merged at `f2397bc21007c00895583214b5ae2c6ddd0503ac`; Issue #9 is closed. Unreachable data remains retained; destructive collection and compaction are excluded.
 - ADR 0019 records mark-and-inventory, preservation defaults, and the non-atomic consistency contract. Cross-namespace writer and reader coordination remains unresolved before any reclamation design.
 
-### V2.4B - Retention policy and storage coordination (architecture research)
+### V2.4B - Online-capable storage lifecycle architecture (in review)
 
-- Issues #20–#22 track retention/coordination, dry-run reclamation planning, and crash-safe compaction design under the open V2.4 milestone.
-- ADR 0020 and `docs/v2/retention-and-storage-coordination.md` are proposed architecture only. No production locks, reader leases, deletion, or segment rewrite are introduced.
+- PR #23 merged the first retention and coordination inventory at `7aef7bbe511247226587e3a81ee2621058ff0362`. Linux, Windows, default/no-default, and Rust 1.89 checks passed in run 51113781684.
+- `docs/v2/online-storage-lifecycle.md` and ADR 0021 compare immutable physical generations, reader pins, writer publication boundaries, retention, migration, and crash recovery for an offline-first protocol that can later support online maintenance.
+- The generation mapping and lifecycle protocol remain proposed. No storage format change, production reader/writer coordination, deletion, or segment rewrite is introduced. Issues #20–#22 are re-sequenced under V2.4B–D; #24–#25 cover V2.4E–F.
 
 ### CI
 
