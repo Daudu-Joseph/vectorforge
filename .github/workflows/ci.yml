@@ -56,6 +56,7 @@ jobs:
             fi
             for path in "${changed[@]}"; do
               case "$path" in
+                .github/workflows/*) docs_only=false ;;
                 *.md|docs/*|LICENSE|NOTICE|UPSTREAM.md|CHANGELOG.md) ;;
                 *) docs_only=false ;;
               esac
@@ -100,6 +101,8 @@ jobs:
 
   msrv:
     name: Rust MSRV (1.89)
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
