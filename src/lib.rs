@@ -41,6 +41,8 @@ mod content;
 pub mod hnsw;
 mod manifest;
 mod merge;
+#[cfg(test)]
+mod merge_recovery_tests;
 mod packed;
 mod search;
 mod storage;
