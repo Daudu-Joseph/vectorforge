@@ -25,7 +25,8 @@ Notable changes are recorded here for each release and development milestone.
 
 ### V2.3 - Merge and retention foundations (in progress)
 
-- Issue #7 adds deterministic, read-only three-way merge planning by logical ID and ContentId. Resolved merge publication remains Issue #8 scope.
+- Issue #7 is complete in PR #17, merged to `development/v2` at `ccee730150ce8281856606e53edb347c8dee59af`. It adds deterministic read-only three-way merge planning by logical ID and ContentId.
+- Issue #8 approved the additive `manifests/m-{ManifestId}.vfml` namespace, retaining VFML V1 bytes and named-version compatibility. Explicitly resolved publication is in progress; payloads are not copied and automatic fast-forward is deferred.
 - CI maintenance for the checkout-action Node.js deprecation warning is tracked separately in Issue #16.
 
 ### CI
