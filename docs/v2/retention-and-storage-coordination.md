@@ -4,6 +4,8 @@
 
 This document is an architecture proposal for Issues #20–#22. It does not change production coordination, delete data, expire history, or rewrite segments. The V2.4A report in [`reachability-report.md`](../specs/reachability-report.md) is an observation, not a reclamation plan.
 
+**Research history:** This document preserves the initial V2.4B inventory and shared-maintenance-gate study from PR #23. The revised unified offline/online direction is in [`online-storage-lifecycle.md`](online-storage-lifecycle.md) and proposed ADR 0021. The earlier shared-gate design remains evidence, not the selected final architecture.
+
 ## Persistent storage inventory
 
 | Operation | Persistent data touched | Current coordination | Reader or recovery consequence |

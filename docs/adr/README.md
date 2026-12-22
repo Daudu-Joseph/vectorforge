@@ -24,5 +24,6 @@ These records preserve the decisions made as VectorForge grew from one exact in-
 | [0018](0018-cross-process-locking-and-reference-publication.md) | Evaluate OS-backed writer coordination and mutable reference publication |
 | [0019](0019-read-only-reachability.md) | Report reachability without authorizing reclamation |
 | [0020](0020-retention-and-coordination-proposal.md) | Propose retention and coordination gates for review |
+| [0021](0021-online-capable-storage-lifecycle.md) | Propose immutable physical generations and one offline/online lifecycle protocol |
 
 The later policy and derived-index boundaries are described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`EXPERIMENT_INDEX.md`](../../EXPERIMENT_INDEX.md).
