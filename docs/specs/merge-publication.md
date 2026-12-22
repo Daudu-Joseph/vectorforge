@@ -32,4 +32,4 @@ The lock covers payload validation and immutable writes to preserve the required
 
 Failures distinguish no publication, manifest without commit, commit without reference advancement, stale target, successful advancement, and visible advancement with durability unconfirmed. Unreachable immutable records are retained.
 
-Future reachability work must account for named branch heads, reachable commit ancestry, ID-addressed manifests, legacy named-version roots, referenced canonical payloads, and unreachable immutable records. Issue #8 implements no garbage collection or deletion.
+V2.4A's read-only report accounts for named branch heads, reachable commit ancestry, ID-addressed manifests, legacy named-version roots, referenced canonical payloads, and unreachable immutable records. It implements no garbage collection or deletion and is not an atomic cross-namespace snapshot.

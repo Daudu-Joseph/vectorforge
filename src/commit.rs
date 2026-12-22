@@ -418,6 +418,33 @@ impl<'a> CommitStore<'a> {
         let bytes = read_record(&self.path(id))?;
         Commit::decode(&bytes, id)
     }
+
+    pub(crate) fn list_commit_ids(&self, limit: usize) -> Result<Vec<CommitId>, CommitError> {
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some(id) = parse_commit_file_name(&name)? {
+                if ids.len() == limit {
+                    return Err(CommitError::Resource);
+                }
+                ids.try_reserve(1).map_err(|_| CommitError::Resource)?;
+                ids.push(id);
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    pub(crate) fn record_len(&self, id: CommitId) -> Result<u64, CommitError> {
+        Ok(fs::metadata(self.path(id))?.len())
+    }
+
+    pub(crate) fn versions(&self) -> &VersionStore {
+        self.versions
+    }
     /// Return a commit's parents in the order stored in its canonical record.
     pub fn parents(&self, id: CommitId) -> Result<Vec<CommitId>, CommitError> {
         let commit = self.get_requested_commit(id)?;
@@ -696,6 +723,28 @@ impl<'a> CommitStore<'a> {
     fn path(&self, id: CommitId) -> PathBuf {
         self.directory.join(format!("c-{id}.vfcm"))
     }
+}
+
+fn parse_commit_file_name(name: &str) -> Result<Option<CommitId>, CommitError> {
+    let Some(hex) = name
+        .strip_prefix("c-")
+        .and_then(|name| name.strip_suffix(".vfcm"))
+    else {
+        return Ok(None);
+    };
+    if hex.len() != ID_LEN * 2
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(CommitError::Format(CommitFormatError::Identity));
+    }
+    let mut bytes = [0; ID_LEN];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)
+            .map_err(|_| CommitError::Format(CommitFormatError::Identity))?;
+    }
+    Ok(Some(CommitId::from_bytes(bytes)))
 }
 
 fn read_record(path: &PathBuf) -> Result<Vec<u8>, CommitError> {

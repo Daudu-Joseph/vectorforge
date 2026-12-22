@@ -119,6 +119,13 @@ impl VersionStore {
         )))
     }
 
+    pub(crate) fn get_id_addressed_manifest(
+        &self,
+        id: ManifestId,
+    ) -> Result<Manifest, StorageError> {
+        read_id_manifest(&self.manifests, id)
+    }
+
     pub(crate) fn find_manifest_by_id(&self, id: ManifestId) -> Result<Manifest, StorageError> {
         self.get_manifest_by_id(id)
     }
@@ -243,13 +250,16 @@ impl VersionStore {
                 "version is not published",
             )));
         }
-        let bytes = fs::read(path)?;
-        Manifest::decode(&bytes)
+        read_manifest_file(&path)
     }
 
     /// Published names in ascending order. Temporary files are ignored.
     /// Manifest bytes are not read.
     pub fn list_versions(&self) -> Result<Vec<String>, StorageError> {
+        self.list_versions_bounded(usize::MAX)
+    }
+
+    pub(crate) fn list_versions_bounded(&self, limit: usize) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
         for entry in fs::read_dir(&self.versions)? {
             let entry = entry?;
@@ -258,11 +268,43 @@ impl VersionStore {
                 continue;
             };
             if let Some(name) = parse_version_file(text) {
+                if names.len() == limit {
+                    return Err(StorageError::Format(FormatError::Limit));
+                }
+                names
+                    .try_reserve(1)
+                    .map_err(|_| StorageError::Rejected(crate::Error::Capacity))?;
                 names.push(name);
             }
         }
         names.sort();
         Ok(names)
+    }
+
+    pub(crate) fn list_manifest_ids(&self, limit: usize) -> Result<Vec<ManifestId>, StorageError> {
+        let entries = match fs::read_dir(&self.manifests) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(StorageError::Io(error)),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(text) = file_name.to_str() else {
+                return Err(StorageError::Format(FormatError::Identity));
+            };
+            if let Some(id) = parse_manifest_file_name(text)? {
+                if ids.len() == limit {
+                    return Err(StorageError::Format(FormatError::Limit));
+                }
+                ids.try_reserve(1)
+                    .map_err(|_| StorageError::Rejected(crate::Error::Capacity))?;
+                ids.push(id);
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
     }
 
     /// Whether a published file for `name` exists. This does not decode it.
@@ -356,6 +398,48 @@ fn parse_version_file(file_name: &str) -> Option<String> {
 
 fn manifest_path(directory: &Path, id: ManifestId) -> PathBuf {
     directory.join(format!("m-{id}.vfml"))
+}
+
+fn parse_manifest_file_name(name: &str) -> Result<Option<ManifestId>, StorageError> {
+    let Some(hex) = name
+        .strip_prefix("m-")
+        .and_then(|name| name.strip_suffix(".vfml"))
+    else {
+        return Ok(None);
+    };
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(StorageError::Format(FormatError::Identity));
+    }
+    let mut bytes = [0; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)
+            .map_err(|_| StorageError::Format(FormatError::Identity))?;
+    }
+    Ok(Some(ManifestId::from_bytes(bytes)))
+}
+
+fn read_manifest_file(path: &Path) -> Result<Manifest, StorageError> {
+    let file = File::open(path)?;
+    let declared = file.metadata()?.len();
+    if declared > MAX_ENCODED_LEN as u64 {
+        return Err(StorageError::Format(FormatError::Limit));
+    }
+    let capacity =
+        usize::try_from(declared).map_err(|_| StorageError::Format(FormatError::Integer))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|_| StorageError::Rejected(crate::Error::Capacity))?;
+    file.take(MAX_ENCODED_LEN as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_ENCODED_LEN {
+        return Err(StorageError::Format(FormatError::Limit));
+    }
+    Manifest::decode(&bytes)
 }
 
 fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, StorageError> {

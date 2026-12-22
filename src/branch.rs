@@ -147,6 +147,8 @@ pub enum BranchError {
     ReferenceIo(io::Error),
     /// Commit validation failed.
     Commit(CommitError),
+    /// A branch inventory exceeded the bounded reachability report capacity.
+    Resource,
     /// Publication failed before the new reference became visible.
     Publication(StorageError),
     /// The replacement is visible but the requested directory barrier failed.
@@ -182,6 +184,7 @@ impl fmt::Display for BranchError {
             }
             Self::ReferenceIo(error) => write!(formatter, "branch reference I/O failed: {error}"),
             Self::Commit(error) => write!(formatter, "branch target commit is invalid: {error}"),
+            Self::Resource => formatter.write_str("branch inventory exceeds report limits"),
             Self::Publication(error) => {
                 write!(formatter, "branch reference publication failed: {error}")
             }
@@ -208,7 +211,8 @@ impl std::error::Error for BranchError {
             Self::AlreadyExists(_)
             | Self::NotFound(_)
             | Self::StaleReference { .. }
-            | Self::MissingCommit(_) => None,
+            | Self::MissingCommit(_)
+            | Self::Resource => None,
         }
     }
 }
@@ -285,6 +289,50 @@ impl<'a> BranchStore<'a> {
 
     /// List valid branches in deterministic name order.
     pub fn list_branches(&self) -> Result<Vec<BranchRef>, BranchError> {
+        let branches = self.read_branch_refs(usize::MAX)?;
+        for branch in &branches {
+            let commit_id = branch.commit_id;
+            self.validate_target(commit_id)?;
+        }
+        Ok(branches)
+    }
+
+    pub(crate) fn snapshot_branch_refs(&self, limit: usize) -> Result<Vec<BranchRef>, BranchError> {
+        // A report must not create the persistent coordination file. When a
+        // lock file already exists, use it to avoid observing an in-flight
+        // cooperating transaction; older stores without one are checked again
+        // after the full report has been assembled.
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&self.lock_path)
+        {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(BranchError::LockAcquire(error)),
+        };
+        if let Some(file) = file {
+            file.lock().map_err(BranchError::LockAcquire)?;
+            let refs = self.read_branch_refs(limit);
+            drop(file);
+            refs
+        } else {
+            self.read_branch_refs(limit)
+        }
+    }
+
+    pub(crate) fn commit_store(&self) -> &CommitStore<'a> {
+        &self.commits
+    }
+
+    pub fn reachability_report(
+        &self,
+    ) -> Result<crate::ReachabilityReport, crate::ReachabilityError> {
+        crate::reachability::analyze(self)
+    }
+
+    fn read_branch_refs(&self, limit: usize) -> Result<Vec<BranchRef>, BranchError> {
         let mut branches = Vec::new();
         for entry in fs::read_dir(&self.references).map_err(BranchError::ReferenceIo)? {
             let entry = entry.map_err(BranchError::ReferenceIo)?;
@@ -297,9 +345,12 @@ impl<'a> BranchStore<'a> {
             else {
                 continue;
             };
+            if branches.len() == limit {
+                return Err(BranchError::Resource);
+            }
+            branches.try_reserve(1).map_err(|_| BranchError::Resource)?;
             let name = BranchName::new(raw_name.to_owned()).map_err(BranchError::Format)?;
             let commit_id = self.read_reference(&name)?;
-            self.validate_target(commit_id)?;
             branches.push(BranchRef { name, commit_id });
         }
         branches.sort_by(|left, right| left.name.cmp(&right.name));

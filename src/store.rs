@@ -88,6 +88,7 @@ pub struct VerifiedSegment {
     number: u32,
     dimension: usize,
     bytes: Vec<u8>,
+    content_ids: Vec<ContentId>,
 }
 
 impl VerifiedSegment {
@@ -101,6 +102,10 @@ impl VerifiedSegment {
 
     pub fn file_bytes(&self) -> usize {
         self.bytes.len()
+    }
+
+    pub(crate) fn content_ids(&self) -> &[ContentId] {
+        &self.content_ids
     }
 
     /// Copy one previously validated payload from this segment.
@@ -246,13 +251,32 @@ impl ObjectStore {
         if number == 0 || number >= self.next_segment {
             return Err(StorageError::Format(FormatError::Reference));
         }
-        let bytes = fs::read(self.segment_path(number))?;
+        let file = File::open(self.segment_path(number))?;
+        let declared = file.metadata()?.len();
+        let maximum = MAX_PAYLOAD_BYTES
+            .checked_add(SEGMENT_HEADER as u64)
+            .and_then(|size| size.checked_add(DIGEST_LEN as u64))
+            .ok_or(StorageError::Format(FormatError::Overflow))?;
+        if declared > maximum {
+            return Err(StorageError::Format(FormatError::Limit));
+        }
+        let capacity =
+            usize::try_from(declared).map_err(|_| StorageError::Format(FormatError::Integer))?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(capacity)
+            .map_err(|_| StorageError::Rejected(Error::Capacity))?;
+        file.take(maximum + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > maximum {
+            return Err(StorageError::Format(FormatError::Limit));
+        }
         note_whole_read(bytes.len() as u64);
-        parse_segment(&bytes, self.dimension)?;
+        let content_ids = parse_segment(&bytes, self.dimension)?;
         Ok(VerifiedSegment {
             number,
             dimension: self.dimension,
             bytes,
+            content_ids,
         })
     }
 

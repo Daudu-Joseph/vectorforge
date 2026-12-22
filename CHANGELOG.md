@@ -23,11 +23,16 @@ Notable changes are recorded here for each release and development milestone.
 - Rollback mutation remains deferred; this milestone does not claim rollback support. Windows parent-directory power-loss durability remains unconfirmed.
 - Future performance investigations: measure global writer-lock hold duration, repeated target-closure validation, and historical commit preparation cost before considering changes.
 
-### V2.3 - Merge and retention foundations (in progress)
+### V2.3 - Merge and retention foundations (complete)
 
 - Issue #7 is complete in PR #17, merged to `development/v2` at `ccee730150ce8281856606e53edb347c8dee59af`. It adds deterministic read-only three-way merge planning by logical ID and ContentId.
-- Issue #8 approved the additive `manifests/m-{ManifestId}.vfml` namespace, retaining VFML V1 bytes and named-version compatibility. Explicitly resolved publication is in progress; payloads are not copied and automatic fast-forward is deferred.
+- PR #18 completed explicit merge resolution and publication without copying payloads. The merge commit is `f60c10bc31fa8109ec8d4d523d22d1314cd7b506`; Issue #8 and the V2.3 milestone are closed. Automatic fast-forward remains deferred.
 - CI maintenance for the checkout-action Node.js deprecation warning is tracked separately in Issue #16.
+
+### V2.4A - Reachability and retention foundations (in progress)
+
+- Issue #9 adds a bounded, deterministic, read-only reachability report across branch roots, commit ancestry, manifests, canonical payloads, and immutable segments. Unreachable data remains retained; destructive collection and compaction are excluded.
+- ADR 0019 records mark-and-inventory, preservation defaults, and the non-atomic consistency contract. Cross-namespace writer and reader coordination remains unresolved before any reclamation design.
 
 ### CI
 

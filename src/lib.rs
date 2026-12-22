@@ -44,6 +44,7 @@ mod merge;
 #[cfg(test)]
 mod merge_recovery_tests;
 mod packed;
+mod reachability;
 mod search;
 mod storage;
 mod store;
@@ -63,6 +64,10 @@ pub use merge::{
     EmbeddingSpaceCompatibility, MergeCompatibility, MergeConflict, MergeConflictKind, MergeEntry,
     MergeInputs, MergePlan, MergePlanError, MergePublicationError, MergePublicationOutcome,
     MergeResolution, MergeResolutionChoice, MergeResolutionKind, MergeStatistics,
+};
+pub use reachability::{
+    NamedVersionRoot, ReachabilityConsistency, ReachabilityError, ReachabilityReport,
+    ReachabilityStorage, RootSnapshotId, SegmentReachability, SegmentReachabilityClass,
 };
 pub use storage::{FormatError, StorageError};
 pub use store::{ObjectStore, PutBatch, SegmentLocation, VerifiedSegment};

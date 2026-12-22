@@ -22,5 +22,6 @@ These records preserve the decisions made as VectorForge grew from one exact in-
 | [0016](0016-internal-turbovec-engine.md) | Integrate pinned internal TurboVec behind an optional feature |
 | [0017](0017-commit-identity-and-persistence.md) | Define immutable V2 commit identity and persistence |
 | [0018](0018-cross-process-locking-and-reference-publication.md) | Evaluate OS-backed writer coordination and mutable reference publication |
+| [0019](0019-read-only-reachability.md) | Report reachability without authorizing reclamation |
 
 The later policy and derived-index boundaries are described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`EXPERIMENT_INDEX.md`](../../EXPERIMENT_INDEX.md).
